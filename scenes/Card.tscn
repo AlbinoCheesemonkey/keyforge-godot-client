@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://bwy15ljebemc4"]
+
+[ext_resource type="Script" uid="uid://4wpogggcwryp" path="res://scripts/card.gd" id="1_yiag5"]
+
+[node name="Sprite2D" type="Sprite2D" unique_id=2143220393]
+position = Vector2(6, -80)
+script = ExtResource("1_yiag5")

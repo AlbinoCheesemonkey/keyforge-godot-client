@@ -46,6 +46,15 @@ const CardScene := preload("res://scenes/Card.tscn")
 ## Kept as an opt-in fallback for when something is genuinely ambiguous.
 @export var show_log: bool = false
 
+## DEMO ONLY - not driven by any fixture. Set to a card id (e.g. "urchin") to
+## preview how a played action card should look: large, centred on the table,
+## in view of both players, before it moves to discard. There is no real data
+## to drive this from yet - keyteki's wire format has no "being played" pile
+## (server/game/player.js), that location only exists as a diff mid-game - so
+## this exists purely to judge the size/position now, ahead of animation work
+## actually spawning one when a real "play" diff arrives.
+@export var demo_resolving_action_id: String = ""
+
 # ---- layout ---------------------------------------------------------------
 # Every magic number the layout depends on lives here rather than being buried
 # in the drawing code, so the board can be re-proportioned by editing this
@@ -105,6 +114,11 @@ const UPGRADE_PEEK := 24.0
 # number to change if the column gets more room later.
 const PREVIEW_W := 165.0
 const PREVIEW_POS := Vector2(1364.5, 124)
+
+# A resolving action card reads bigger than anything else on the table - it
+# is the one moment everyone's attention should be on a single card - so it
+# is sized above even the hand cards, not just above the board ones.
+const ACTION_RESOLVE_W := 210.0
 
 # NOTE on action cards: there is deliberately no reserved zone for them.
 # Physically a played action just gets set down wherever is open in the
@@ -168,6 +182,9 @@ func _ready() -> void:
 	_build_play_rows(_me, ROW_MY_CREATURE, ROW_MY_ARTIFACT)
 	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
+
+	if not demo_resolving_action_id.is_empty():
+		_build_resolving_action(demo_resolving_action_id)
 
 	_build_preview_placeholder()
 	_build_prompt(_me)
@@ -531,6 +548,21 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 
 
 # ---- panels ----------------------------------------------------------------
+
+## DEMO ONLY - see demo_resolving_action_id. Draws one card, large, centred on
+## the table where both players can read it - the physical convention for a
+## played action card while it resolves, before it moves to discard. A soft
+## gold glow behind it is the only embellishment: the point is that nothing
+## else on the table should be competing for attention with it.
+func _build_resolving_action(card_id: String) -> void:
+	var h := ACTION_RESOLVE_W * CARD_RATIO
+	var center := Vector2((PLAY_LEFT + PLAY_RIGHT) / 2.0, DIVIDER_Y)
+
+	var glow := Vector2(ACTION_RESOLVE_W, h) * 1.35
+	_rect(center - glow / 2.0, glow, Color(C_ACTIVE.r, C_ACTIVE.g, C_ACTIVE.b, 0.12))
+
+	_card(card_id, center, ACTION_RESOLVE_W)
+
 
 ## Reserved space for a zoomed view of whichever card the player is hovering.
 ## No hover detection is wired up yet - this only claims the screen real

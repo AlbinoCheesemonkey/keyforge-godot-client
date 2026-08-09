@@ -53,7 +53,7 @@ const CardScene := preload("res://scenes/Card.tscn")
 ## (server/game/player.js), that location only exists as a diff mid-game - so
 ## this exists purely to judge the size/position now, ahead of animation work
 ## actually spawning one when a real "play" diff arrives.
-@export var demo_resolving_action_id: String = "absolve"
+@export var demo_resolving_action_id: String = ""
 
 # ---- layout ---------------------------------------------------------------
 # Every magic number the layout depends on lives here rather than being buried
@@ -703,16 +703,7 @@ func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_but
 ## gold glow behind it is the only embellishment: the point is that nothing
 ## else on the table should be competing for attention with it.
 func _build_resolving_action(card_id: String) -> void:
-	var h := ACTION_RESOLVE_W * CARD_RATIO
 	var center := Vector2((PLAY_LEFT + PLAY_RIGHT) / 2.0, DIVIDER_Y)
-
-	# A halo, not a second box: ~15% bigger than the card, i.e. a ~21px margin
-	# per side at this card's width. At the card's old, smaller size this same
-	# 1.15 factor would have been an even smaller margin - it was a 1.35
-	# factor that made the halo read as its own oversized box before.
-	var glow := Vector2(ACTION_RESOLVE_W, h) * 1.15
-	_rect(center - glow / 2.0, glow, Color(C_ACTIVE.r, C_ACTIVE.g, C_ACTIVE.b, 0.12))
-
 	_card(card_id, center, ACTION_RESOLVE_W)
 
 

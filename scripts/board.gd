@@ -106,14 +106,28 @@ const FAN_DEG_MAX := 20.0             # ceiling, so 12 cards do not wrap around
 # enough to actually read, which is the look being copied here.
 const UPGRADE_PEEK := 24.0
 
+# The right-hand UI column: everything that is not a card on the table (the
+# preview and the prompt) lines up inside this strip, right of the play area.
+const RIGHT_COL_LEFT := 1300.0
+const RIGHT_COL_W := 280.0
+
+# Prompt moves to the BOTTOM of the column, so the preview above it can claim
+# most of the column's height instead of the two competing for room near the
+# top.
+const PROMPT_SIZE := Vector2(RIGHT_COL_W, 170.0)
+const PROMPT_POS := Vector2(RIGHT_COL_LEFT, VIEW.y - BAND_H - 20.0 - PROMPT_SIZE.y)
+
 # Zoomed card preview: reserved space only for now - nothing drives it yet.
-# Sits above the prompt panel in the same right-hand column, sized like a
-# real (if large) card via CARD_RATIO rather than an arbitrary rectangle.
-# Sized to leave a clear gap above the prompt panel (which starts at y=372) -
-# CARD_RATIO makes the height a function of the width, so this is the one
-# number to change if the column gets more room later.
-const PREVIEW_W := 165.0
-const PREVIEW_POS := Vector2(1364.5, 124)
+# "Nice and large and readable" is the actual requirement, so it claims the
+# full column width and is sized by CARD_RATIO from that, then centred in
+# whatever vertical room is left above the prompt.
+const PREVIEW_W := RIGHT_COL_W
+const PREVIEW_TOP_BOUND := BAND_H + 20.0            # clear of the opponent's band
+const PREVIEW_BOTTOM_BOUND := PROMPT_POS.y - 20.0   # clear of the prompt
+const PREVIEW_POS := Vector2(
+	RIGHT_COL_LEFT,
+	(PREVIEW_TOP_BOUND + PREVIEW_BOTTOM_BOUND) / 2.0 - (PREVIEW_W * CARD_RATIO) / 2.0
+)
 
 # A resolving action card reads bigger than anything else on the table - it
 # is the one moment everyone's attention should be on a single card - so it
@@ -576,8 +590,8 @@ func _build_preview_placeholder() -> void:
 	_rect(PREVIEW_POS, Vector2(1, h), C_SLOT_EDGE)
 	_rect(PREVIEW_POS + Vector2(PREVIEW_W - 1, 0), Vector2(1, h), C_SLOT_EDGE)
 
-	var label := _label("card preview", 11, C_DIM, PREVIEW_POS + Vector2(0, h / 2.0 - 8))
-	label.size = Vector2(PREVIEW_W, 16)
+	var label := _label("card preview", 15, C_DIM, PREVIEW_POS + Vector2(0, h / 2.0 - 10))
+	label.size = Vector2(PREVIEW_W, 20)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 
@@ -594,8 +608,8 @@ func _build_prompt(player: Dictionary) -> void:
 	if menu_title is Dictionary:
 		menu_title = (menu_title as Dictionary).get("text", "")
 
-	var pos := Vector2(1318, 372)
-	var size := Vector2(258, 168)
+	var pos := PROMPT_POS
+	var size := PROMPT_SIZE
 	# Drop shadow first (offset, translucent black), then the panel over it.
 	_rect(pos + Vector2(3, 4), size, Color(0, 0, 0, 0.30))
 	_rect(pos, size, C_PANEL)

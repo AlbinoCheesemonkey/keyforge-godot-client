@@ -1,6 +1,10 @@
 [gd_scene format=3 uid="uid://c5cd8tn44rbbw"]
 
 [ext_resource type="Script" uid="uid://df5ktml03mt22" path="res://scripts/board.gd" id="1_hs2ul"]
+[ext_resource type="PackedScene" uid="uid://bwy15ljebemc4" path="res://scenes/Card.tscn" id="2_hs2ul"]
 
-[node name="Board" type="Node2D"]
+[node name="Board" type="Node2D" unique_id=658741699]
 script = ExtResource("1_hs2ul")
+
+[node name="Card" parent="." unique_id=1415289846 instance=ExtResource("2_hs2ul")]
+position = Vector2(-1, -1.1193085)

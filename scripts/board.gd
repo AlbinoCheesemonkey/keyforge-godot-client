@@ -68,8 +68,10 @@ const PLAY_RIGHT := 1290.0            # in the whole window - the prompt panel
 									  # occupies the space to the right
 const DIVIDER_Y := 450.0              # the mat's centre seam
 
-## Mirror of ROW_MY_HAND: hangs off the top edge, over the opponent's band.
-const ROW_OPP_HAND := 56.0
+# ROW_OPP_HAND and ROW_MY_HAND (below, past the other rows) are chosen by a
+# calculation, not eyeballed - see the comment above ROW_MY_HAND for why that
+# matters and what the numbers are.
+const ROW_OPP_HAND := 100.0
 # Creatures always sit NEAREST the centre divider, so the two battlelines face
 # each other across it, with artifacts behind their owner's line. That is how
 # the cards sit on a physical table and what keyteki's own client does.
@@ -79,9 +81,20 @@ const ROW_OPP_ARTIFACT := 198.0
 const ROW_OPP_CREATURE := 372.0
 const ROW_MY_CREATURE := 528.0
 const ROW_MY_ARTIFACT := 700.0
-## Deliberately below the frame: the hand hangs off the bottom edge, the way
-## Arena/Slay the Spire/Balatro hold it, so it stays out of the play area.
-const ROW_MY_HAND := 844.0
+## Deliberately low: the hand hangs off the frame edge, the way Arena/Slay the
+## Spire/Balatro hold it, so it stays out of the play area, and overlapping
+## the artifact row behind it is fine - a held hand is naturally closer to the
+## viewer than the table. What is NOT fine is a card going fully off-screen,
+## which an earlier, eyeballed value (844) actually did: a fanned card's
+## centre sags away from the row's nominal y by up to
+## FAN_RADIUS*(1-cos(FAN_DEG_MAX/2)) =~ 22.8px (see the fan comment below for
+## why), and 844 + that sag + half a hand card's height (93.8) came to 937.8,
+## well past the 900px-tall viewport - so the worst-placed card in a big hand
+## was losing its bottom ~38px, name banner included. ROW_MY_HAND is set so
+## that even that worst-case card's edge lands 4px inside the frame:
+##   900 (VIEW.y) - 4 (margin) - 22.8 (max sag) - 93.8 (half card height)
+## ROW_OPP_HAND mirrors the same arithmetic off the top edge.
+const ROW_MY_HAND := 779.0
 
 const CARD_W_BOARD := 108.0
 const CARD_W_HAND := 134.0

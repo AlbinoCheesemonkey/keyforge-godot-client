@@ -96,14 +96,22 @@ const ROW_MY_ARTIFACT := 700.0
 ## ROW_OPP_HAND mirrors the same arithmetic off the top edge.
 const ROW_MY_HAND := 779.0
 
-# Deck name (and, for the opponent, a decklist button) live in the blank mat
-# to the right of the hand. FAN_RADIUS*sin(FAN_DEG_MAX/2) =~ 260px is how far
-# the fan's widest possible spread reaches from centre regardless of card
-# count (the spread angle is capped - see the fan comment below), so 1000 is
-# comfortably clear of a hand at any size, and still left of the right column
-# (RIGHT_COL_LEFT further below).
-const DECK_INFO_X := 1000.0
-const DECK_INFO_W := PLAY_RIGHT - DECK_INFO_X
+# Deck name and its Decklist button live ON THE BAND, in the empty middle
+# between the stats cluster (which ends around x=250 - 3 house sigils at
+# 32px each, starting at hx=152) and the pile slots (which start around
+# x=1366 for the common 3-slot case, earlier for sets that add more slots -
+# see _build_pile_slots). 330 leaves clear margin past the widest stats
+# cluster (a 2-digit keyCost/chains value); ending at 950 clears even the
+# 7-slot prophecies case with room to spare.
+const DECK_INFO_X := 330.0
+const DECK_INFO_W := 620.0
+# Same two-row rhythm _build_band uses for its own stats (name_y/icon_y are
+# `top + one of these`) - shared as constants so _build_deck_info can be
+# called separately from the band's other contents and still land on the
+# same two lines. See the note above _build_deck_info for why it has to be
+# called separately at all.
+const BAND_NAME_Y_OFFSET := 12.0
+const BAND_ICON_Y_OFFSET := 66.0
 
 const CARD_W_BOARD := 108.0
 const CARD_W_HAND := 134.0
@@ -210,6 +218,14 @@ func _ready() -> void:
 	# z-index here; the sequence below *is* the layering, back to front.
 	# Both hands hang off their own edge of the frame and sit in front of the
 	# bands, mirroring each other - held cards, not cards on the table.
+	# hideDeckLists is real wire content (server/game/game.js) - true for
+	# sealed-style formats where a deck genuinely has not been opened/seen by
+	# either player yet, so nobody can browse anybody's list, including their
+	# own. Everywhere else, a player normally CAN look up any decklist, own
+	# or the opponent's, hence both get a button rather than just the
+	# opponent.
+	var hide_decks: bool = bool(state.get("hideDeckLists", false))
+
 	_build_mat()
 	_build_band(_opp, 0.0)
 	_build_band(_me, VIEW.y - BAND_H)
@@ -219,15 +235,14 @@ func _ready() -> void:
 	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
 
-	# hideDeckLists is real wire content (server/game/game.js) - true for
-	# sealed-style formats where opponents genuinely cannot see each other's
-	# deck. Everywhere else, a player normally CAN look up their opponent's
-	# full decklist, so a button to do that is only withheld when the server
-	# itself says to withhold it. You already know your own deck, so it only
-	# gets a name, never a button.
-	var hide_decks: bool = bool(state.get("hideDeckLists", false))
-	_build_deck_info(_me, ROW_MY_HAND, false)
-	_build_deck_info(_opp, ROW_OPP_HAND, not hide_decks)
+	# Drawn AFTER the hands, deliberately: a hand card's vertical reach
+	# overlaps its own band by design (ROW_*_HAND only guarantees clearing
+	# the screen edge, not the band behind it - see ROW_MY_HAND's comment).
+	# Built into _build_band, deck info would sometimes render then get
+	# painted over by a hand card on top of it. As a separate, later pass it
+	# always wins that overlap instead.
+	_build_deck_info(_opp, BAND_NAME_Y_OFFSET, BAND_ICON_Y_OFFSET, not hide_decks)
+	_build_deck_info(_me, VIEW.y - BAND_H + BAND_NAME_Y_OFFSET, VIEW.y - BAND_H + BAND_ICON_Y_OFFSET, not hide_decks)
 
 	if not demo_resolving_action_id.is_empty():
 		_build_resolving_action(demo_resolving_action_id)
@@ -305,8 +320,10 @@ func _build_mat() -> void:
 # ---- stat band -------------------------------------------------------------
 
 ## The dark printed band along a player's edge of the mat. Everything is kept
-## in a tight cluster at the left and the pile slots at the right, so the
-## middle stays clear for the held hand to sit over.
+## in a tight cluster at the left and the pile slots at the right. The deck
+## name and its Decklist button also live on this band, in the empty middle,
+## but are NOT drawn here - see _build_deck_info for why that has to happen
+## as a separate, later pass.
 # `top` is the band's y position, which is the only difference between the two
 # players' bands - passing it in means one function serves both.
 func _build_band(player: Dictionary, top: float) -> void:
@@ -319,8 +336,8 @@ func _build_band(player: Dictionary, top: float) -> void:
 	# `.get(key, default)` never raises on a missing key - essential here,
 	# because the wire format genuinely omits fields (see the class docs).
 	var stats: Dictionary = player.get("stats", {})
-	var name_y: float = top + 12.0   # first row of the cluster
-	var icon_y: float = top + 66.0   # second row
+	var name_y: float = top + BAND_NAME_Y_OFFSET   # first row of the cluster
+	var icon_y: float = top + BAND_ICON_Y_OFFSET   # second row
 
 	# Whose turn it is, as a gold edge stripe rather than a word - it reads at
 	# a glance and costs no horizontal room. That mattered: an earlier version
@@ -596,29 +613,36 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 # ---- panels ----------------------------------------------------------------
 
 ## The deck's name, real wire content (player.deckData.name - server/game/
-## player.js), in the blank mat beside its owner's hand. For the opponent
-## specifically, also draws a Decklist button when `show_button` is true -
-## see the hideDeckLists comment at the call site for when that is withheld.
-## No click handling - this is the same "reserve the space, don't wire it up
-## yet" treatment as the card-zoom preview.
-func _build_deck_info(player: Dictionary, row_y: float, show_button: bool) -> void:
+## player.js), plus its Decklist button - both live directly on the band, in
+## the same two-row cluster rhythm as the stats beside them (name_y for the
+## top row, icon_y for the bottom), not floating in the open mat.
+##
+## Called separately from _build_band, and specifically AFTER both hands are
+## drawn (see the call site in _ready) rather than from inside _build_band
+## itself - a hand card's vertical reach overlaps its own band by design, so
+## drawing this as part of the band would sometimes get it painted over by a
+## hand card added later. As its own last pass it always wins that overlap.
+##
+## No click handling on the button - the same "reserve the space, don't wire
+## it up yet" treatment as the card-zoom preview.
+func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_button: bool) -> void:
 	var deck_name := str(player.get("deckData", {}).get("name", ""))
 	if deck_name.is_empty():
 		return
 
-	var name_label := _label(deck_name, 16, C_TEXT, Vector2(DECK_INFO_X, row_y - 26))
-	name_label.size = Vector2(DECK_INFO_W, 44)
-	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var name_label := _label(deck_name, 15, C_TEXT, Vector2(DECK_INFO_X, name_y))
+	name_label.size = Vector2(DECK_INFO_W, 22)
 
 	if not show_button:
 		return
 
-	var by := row_y + 20.0
-	var bw := 132.0
-	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, 30), Color(0.20, 0.22, 0.27))
+	var bw := 118.0
+	var bh := 26.0
+	var by := icon_y - bh / 2.0
+	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, bh), Color(0.20, 0.22, 0.27))
 	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, 1), C_BAND_EDGE)
-	var bt := _label("Decklist", 13, C_TEXT, Vector2(DECK_INFO_X, by + 7))
-	bt.size = Vector2(bw, 18)
+	var bt := _label("Decklist", 12, C_TEXT, Vector2(DECK_INFO_X, by + 6))
+	bt.size = Vector2(bw, 16)
 	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 

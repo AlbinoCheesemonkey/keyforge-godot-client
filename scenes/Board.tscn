@@ -5,6 +5,7 @@
 
 [node name="Board" type="Node2D" unique_id=658741699]
 script = ExtResource("1_hs2ul")
+fixture_path = "res://godot-client-notes/fixtures/token.json"
 
 [node name="Card" parent="." unique_id=1415289846 instance=ExtResource("2_hs2ul")]
 position = Vector2(-1, -1.1193085)

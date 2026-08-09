@@ -96,6 +96,15 @@ const ROW_MY_ARTIFACT := 700.0
 ## ROW_OPP_HAND mirrors the same arithmetic off the top edge.
 const ROW_MY_HAND := 779.0
 
+# Deck name (and, for the opponent, a decklist button) live in the blank mat
+# to the right of the hand. FAN_RADIUS*sin(FAN_DEG_MAX/2) =~ 260px is how far
+# the fan's widest possible spread reaches from centre regardless of card
+# count (the spread angle is capped - see the fan comment below), so 1000 is
+# comfortably clear of a hand at any size, and still left of the right column
+# (RIGHT_COL_LEFT further below).
+const DECK_INFO_X := 1000.0
+const DECK_INFO_W := PLAY_RIGHT - DECK_INFO_X
+
 const CARD_W_BOARD := 108.0
 const CARD_W_HAND := 134.0
 const CARD_W_OPP_HAND := 104.0
@@ -209,6 +218,16 @@ func _ready() -> void:
 	_build_play_rows(_me, ROW_MY_CREATURE, ROW_MY_ARTIFACT)
 	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
+
+	# hideDeckLists is real wire content (server/game/game.js) - true for
+	# sealed-style formats where opponents genuinely cannot see each other's
+	# deck. Everywhere else, a player normally CAN look up their opponent's
+	# full decklist, so a button to do that is only withheld when the server
+	# itself says to withhold it. You already know your own deck, so it only
+	# gets a name, never a button.
+	var hide_decks: bool = bool(state.get("hideDeckLists", false))
+	_build_deck_info(_me, ROW_MY_HAND, false)
+	_build_deck_info(_opp, ROW_OPP_HAND, not hide_decks)
 
 	if not demo_resolving_action_id.is_empty():
 		_build_resolving_action(demo_resolving_action_id)
@@ -575,6 +594,33 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 
 
 # ---- panels ----------------------------------------------------------------
+
+## The deck's name, real wire content (player.deckData.name - server/game/
+## player.js), in the blank mat beside its owner's hand. For the opponent
+## specifically, also draws a Decklist button when `show_button` is true -
+## see the hideDeckLists comment at the call site for when that is withheld.
+## No click handling - this is the same "reserve the space, don't wire it up
+## yet" treatment as the card-zoom preview.
+func _build_deck_info(player: Dictionary, row_y: float, show_button: bool) -> void:
+	var deck_name := str(player.get("deckData", {}).get("name", ""))
+	if deck_name.is_empty():
+		return
+
+	var name_label := _label(deck_name, 16, C_TEXT, Vector2(DECK_INFO_X, row_y - 26))
+	name_label.size = Vector2(DECK_INFO_W, 44)
+	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+	if not show_button:
+		return
+
+	var by := row_y + 20.0
+	var bw := 132.0
+	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, 30), Color(0.20, 0.22, 0.27))
+	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, 1), C_BAND_EDGE)
+	var bt := _label("Decklist", 13, C_TEXT, Vector2(DECK_INFO_X, by + 7))
+	bt.size = Vector2(bw, 18)
+	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
 
 ## DEMO ONLY - see demo_resolving_action_id. Draws one card, large, centred on
 ## the table where both players can read it - the physical convention for a

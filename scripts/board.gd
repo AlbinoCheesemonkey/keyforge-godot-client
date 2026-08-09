@@ -11,7 +11,11 @@ extends Node2D
 ## the JSON. Nothing is hand-placed in the editor, so this same code becomes
 ## the starting point for rendering live gamestates later.
 
-const FIXTURE_PATH := "res://godot-client-notes/fixtures/standard.json"
+## Which captured gamestate to render. Swap in tide.json / prophecies.json /
+## token.json from the same folder to see the set-specific zones. Can also be
+## overridden per-run with the BOARD_FIXTURE environment variable.
+@export var fixture_path: String = "res://godot-client-notes/fixtures/standard.json"
+
 const CardScene := preload("res://scenes/Card.tscn")
 
 # ---- layout (viewport is the project default, 1152x648) --------------------
@@ -42,6 +46,9 @@ var _opp: Dictionary = {}
 
 
 func _ready() -> void:
+	var env_fixture := OS.get_environment("BOARD_FIXTURE")
+	if not env_fixture.is_empty():
+		fixture_path = env_fixture
 	var state := _load_fixture()
 	if state.is_empty():
 		return
@@ -57,7 +64,7 @@ func _ready() -> void:
 	_build_board_row(_me, ROW_MY_BOARD_Y)
 	_build_hand_row(_me, ROW_MY_HAND_Y, true)
 
-	_make_label("static mockup - %s" % FIXTURE_PATH.get_file(), 11, Color(1, 1, 1, 0.25),
+	_make_label("static mockup - %s" % fixture_path.get_file(), 11, Color(1, 1, 1, 0.25),
 			Vector2(VIEW.x - 250, VIEW.y - 20))
 
 	_maybe_screenshot()
@@ -66,13 +73,13 @@ func _ready() -> void:
 # ---- data ------------------------------------------------------------------
 
 func _load_fixture() -> Dictionary:
-	var file := FileAccess.open(FIXTURE_PATH, FileAccess.READ)
+	var file := FileAccess.open(fixture_path, FileAccess.READ)
 	if file == null:
-		push_error("Board: fixture not found at %s - generate it with the capture spec (see godot-client-notes)" % FIXTURE_PATH)
+		push_error("Board: fixture not found at %s - generate it with the capture spec (see godot-client-notes)" % fixture_path)
 		return {}
 	var parsed = JSON.parse_string(file.get_as_text())
 	if typeof(parsed) != TYPE_DICTIONARY or not parsed.has("players"):
-		push_error("Board: fixture at %s is not a gamestate object" % FIXTURE_PATH)
+		push_error("Board: fixture at %s is not a gamestate object" % fixture_path)
 		return {}
 	return parsed
 
@@ -124,6 +131,14 @@ func _build_stats_block(player: Dictionary, pos: Vector2, is_me: bool) -> void:
 
 	_make_label("Chains: %d" % int(stats.get("chains", 0)), 14, COLOR_DIM, Vector2(pos.x, y))
 	y += 22
+
+	# Dark Tidings: only shown when the tide is actually in play. (The wire's
+	# tideRequired flag vanishes when undefined, so go by the value itself.)
+	var tide: String = str(stats.get("tide", "neutral"))
+	if tide != "neutral":
+		var tide_color := Color(0.35, 0.85, 0.80) if tide == "high" else Color(0.40, 0.55, 0.85)
+		_make_label("Tide: %s" % tide, 14, tide_color, Vector2(pos.x, y))
+		y += 22
 
 	_make_label("Key cost: %d" % int(stats.get("keyCost", 6)), 14, COLOR_DIM, Vector2(pos.x, y))
 
@@ -185,7 +200,7 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 
 
 func _build_board_row(player: Dictionary, y: float) -> void:
-	_build_piles(player, y)
+	var piles_right := _build_piles(player, y)
 	var cards: Array = player.get("cardPiles", {}).get("cardsInPlay", [])
 	if cards.is_empty():
 		return
@@ -196,28 +211,34 @@ func _build_board_row(player: Dictionary, y: float) -> void:
 	var total := (cards.size() - 1) * CARD_GAP
 	for w in widths:
 		total += w
-	# Center the group in the space right of the piles.
-	var x := (430.0 + PLAY_RIGHT) / 2.0 - total / 2.0
+	# Center the group in whatever space is left right of the pile zone.
+	var region_left := piles_right + 18.0
+	var x := (region_left + PLAY_RIGHT) / 2.0 - total / 2.0
 	for i in cards.size():
 		x += widths[i] / 2.0
 		_spawn_card(cards[i].get("id"), Vector2(x, y), CARD_W_BOARD, cards[i].get("exhausted", false))
 		x += widths[i] / 2.0 + CARD_GAP
 
 
-## Deck, discard and archives for one player. Counts come from the fields
-## that exist for BOTH players (numDeckCards/numArchivesCards) so the same
-## code works for the opponent, whose deck pile doesn't exist in the JSON.
-func _build_piles(player: Dictionary, y: float) -> void:
+## Deck, discard and archives for one player, plus the set-specific "37th
+## card" zones when the state carries them: the token creature card (Tokens
+## of Change) and the prophecy row (Prophetic Visions). Counts come from the
+## fields that exist for BOTH players (numDeckCards/numArchivesCards) so the
+## same code works for the opponent, whose deck pile doesn't exist in the
+## JSON. Returns the right edge of everything it drew, so the in-play row
+## knows where its space begins.
+func _build_piles(player: Dictionary, y: float) -> float:
 	var piles: Dictionary = player.get("cardPiles", {})
 	var pile_h := CARD_W_PILE * CARD_RATIO
-	var slot_size := Vector2(CARD_W_PILE, pile_h)
 	var deck_count := int(player.get("numDeckCards", 0))
 	var discard: Array = piles.get("discard", [])
 	var archives_count := int(player.get("numArchivesCards", 0))
 
-	var centers := { "deck": 252.0, "discard": 322.0, "archives": 392.0 }
+	# Typed so indexing yields float rather than Variant - the project treats
+	# inferring a type from Variant as an error.
+	var centers: Dictionary[String, float] = { "deck": 252.0, "discard": 322.0, "archives": 392.0 }
 	for cx in centers.values():
-		_make_rect(Vector2(cx - CARD_W_PILE / 2.0, y - pile_h / 2.0), slot_size, Color(1, 1, 1, 0.06))
+		_pile_slot(cx, y, pile_h)
 
 	if deck_count > 0:
 		for i in range(3):  # a little offset stack so it reads as a pile
@@ -233,6 +254,40 @@ func _build_piles(player: Dictionary, y: float) -> void:
 	if archives_count > 0:
 		_spawn_card(null, Vector2(centers["archives"], y), CARD_W_PILE)
 	_pile_label("Archives %d" % archives_count, centers["archives"], y, pile_h)
+
+	var next_x := centers["archives"] + 70.0
+
+	# Tokens of Change: the token creature card sits beside the piles,
+	# face up - it's public information.
+	var token_card = player.get("tokenCard")
+	if token_card is Dictionary:
+		_pile_slot(next_x, y, pile_h)
+		_spawn_card(token_card.get("id"), Vector2(next_x, y), CARD_W_PILE)
+		_pile_label("Token", next_x, y, pile_h)
+		next_x += 70.0
+
+	# Prophetic Visions: four prophecy cards per deck, also public. An
+	# active prophecy gets a gold slot behind it.
+	var prophecies: Array = player.get("prophecyCards", []) if player.get("prophecyCards") is Array else []
+	if not prophecies.is_empty():
+		var first_x := next_x
+		for prophecy in prophecies:
+			var active: bool = prophecy.get("activeProphecy", false)
+			_pile_slot(next_x, y, pile_h, Color(0.98, 0.85, 0.45, 0.30) if active else Color(1, 1, 1, 0.06))
+			_spawn_card(prophecy.get("id"), Vector2(next_x, y), CARD_W_PILE)
+			next_x += 70.0
+		var group_center := (first_x + next_x - 70.0) / 2.0
+		var label := _make_label("Prophecies %d" % prophecies.size(), 12, COLOR_DIM,
+				Vector2(group_center - 60, y + pile_h / 2.0 + 6))
+		label.size = Vector2(120, 14)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	return next_x - 70.0 + CARD_W_PILE / 2.0
+
+
+func _pile_slot(center_x: float, row_y: float, pile_h: float, color: Color = Color(1, 1, 1, 0.06)) -> void:
+	_make_rect(Vector2(center_x - CARD_W_PILE / 2.0, row_y - pile_h / 2.0),
+			Vector2(CARD_W_PILE, pile_h), color)
 
 
 # ---- small helpers ---------------------------------------------------------

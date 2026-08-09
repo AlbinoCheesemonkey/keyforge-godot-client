@@ -96,20 +96,18 @@ const ROW_MY_ARTIFACT := 700.0
 ## ROW_OPP_HAND mirrors the same arithmetic off the top edge.
 const ROW_MY_HAND := 779.0
 
-# Deck name and its Decklist button live ON THE BAND, in the empty middle
-# between the stats cluster (which ends around x=250 - 3 house sigils at
-# 32px each, starting at hx=152) and the pile slots (which start around
-# x=1366 for the common 3-slot case, earlier for sets that add more slots -
-# see _build_pile_slots). 330 leaves clear margin past the widest stats
-# cluster (a 2-digit keyCost/chains value); ending at 950 clears even the
-# 7-slot prophecies case with room to spare.
-const DECK_INFO_X := 330.0
-const DECK_INFO_W := 620.0
-# Same two-row rhythm _build_band uses for its own stats (name_y/icon_y are
-# `top + one of these`) - shared as constants so _build_deck_info can be
-# called separately from the band's other contents and still land on the
-# same two lines. See the note above _build_deck_info for why it has to be
-# called separately at all.
+# Deck name and its Decklist button live ON THE BAND, to the right of the
+# hand, in the gap before the pile slots. Both edges of that gap move (see
+# _build_deck_info's own comment for why), so there is no fixed X/width here
+# - _build_hand_row and _build_pile_slots each report back the real edge
+# they ended up drawing to, and _ready wires those into _build_deck_info
+# directly.
+#
+# The two rows deck info uses ARE fixed, though: same rhythm _build_band
+# uses for its own stats (name_y/icon_y are `top + one of these`), shared as
+# constants so _build_deck_info can be called separately from the band's
+# other contents (see its comment for why it has to be) and still land on
+# the same two lines.
 const BAND_NAME_Y_OFFSET := 12.0
 const BAND_ICON_Y_OFFSET := 66.0
 
@@ -227,13 +225,17 @@ func _ready() -> void:
 	var hide_decks: bool = bool(state.get("hideDeckLists", false))
 
 	_build_mat()
-	_build_band(_opp, 0.0)
-	_build_band(_me, VIEW.y - BAND_H)
+	# Both return where their pile slots begin, so deck info (below) knows
+	# its real right-hand boundary for each player.
+	var opp_pile_left := _build_band(_opp, 0.0)
+	var me_pile_left := _build_band(_me, VIEW.y - BAND_H)
 
 	_build_play_rows(_opp, ROW_OPP_CREATURE, ROW_OPP_ARTIFACT)
 	_build_play_rows(_me, ROW_MY_CREATURE, ROW_MY_ARTIFACT)
-	_build_hand_row(_opp, ROW_OPP_HAND, false)
-	_build_hand_row(_me, ROW_MY_HAND, true)
+	# Both return where that hand actually ends, so deck info (below) knows
+	# its real left-hand boundary for each player.
+	var opp_hand_right := _build_hand_row(_opp, ROW_OPP_HAND, false)
+	var me_hand_right := _build_hand_row(_me, ROW_MY_HAND, true)
 
 	# Drawn AFTER the hands, deliberately: a hand card's vertical reach
 	# overlaps its own band by design (ROW_*_HAND only guarantees clearing
@@ -241,8 +243,10 @@ func _ready() -> void:
 	# Built into _build_band, deck info would sometimes render then get
 	# painted over by a hand card on top of it. As a separate, later pass it
 	# always wins that overlap instead.
-	_build_deck_info(_opp, BAND_NAME_Y_OFFSET, BAND_ICON_Y_OFFSET, not hide_decks)
-	_build_deck_info(_me, VIEW.y - BAND_H + BAND_NAME_Y_OFFSET, VIEW.y - BAND_H + BAND_ICON_Y_OFFSET, not hide_decks)
+	_build_deck_info(_opp, BAND_NAME_Y_OFFSET, BAND_ICON_Y_OFFSET, not hide_decks,
+			opp_hand_right, opp_pile_left)
+	_build_deck_info(_me, VIEW.y - BAND_H + BAND_NAME_Y_OFFSET, VIEW.y - BAND_H + BAND_ICON_Y_OFFSET, not hide_decks,
+			me_hand_right, me_pile_left)
 
 	if not demo_resolving_action_id.is_empty():
 		_build_resolving_action(demo_resolving_action_id)
@@ -323,10 +327,12 @@ func _build_mat() -> void:
 ## in a tight cluster at the left and the pile slots at the right. The deck
 ## name and its Decklist button also live on this band, in the empty middle,
 ## but are NOT drawn here - see _build_deck_info for why that has to happen
-## as a separate, later pass.
+## as a separate, later pass. Returns where the pile slots began (their
+## leftmost edge), which is exactly the right-hand boundary that later pass
+## needs to know.
 # `top` is the band's y position, which is the only difference between the two
 # players' bands - passing it in means one function serves both.
-func _build_band(player: Dictionary, top: float) -> void:
+func _build_band(player: Dictionary, top: float) -> float:
 	_rect(Vector2(0, top), Vector2(VIEW.x, BAND_H), C_BAND)
 	# The gold trim goes on whichever side faces the play area: the bottom edge
 	# for the top band, the top edge for the bottom band.
@@ -400,12 +406,16 @@ func _build_band(player: Dictionary, top: float) -> void:
 		x = _stat_icon("chains", str(chains), x, icon_y, C_TEXT, 26.0)
 	x = _stat_icon("keyCost", str(int(stats.get("keyCost", 6))), x, icon_y, C_DIM, 26.0)
 
-	_build_pile_slots(player, top)
+	return _build_pile_slots(player, top)
 
 
 ## DECK / DISCARD / ARCHIVE printed into the band, as the real mat does, with
 ## actual card stacks sitting in the slots.
-func _build_pile_slots(player: Dictionary, top: float) -> void:
+## Returns the x where the slot area begins (its leftmost edge), so callers
+## know how much room is actually free to its left - the slot count varies
+## (3 normally, more with prophecies/a token), so that edge moves per player,
+## not just per fixture.
+func _build_pile_slots(player: Dictionary, top: float) -> float:
 	var piles: Dictionary = player.get("cardPiles", {})
 	var pile_h := CARD_W_PILE * CARD_RATIO
 	var mid: float = top + 8.0 + pile_h / 2.0
@@ -439,6 +449,7 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 	# Right-align the whole group: start far enough left that the last slot
 	# ends 24px from the window edge, whatever the slot count turned out to be.
 	var x: float = VIEW.x - 24.0 - slots.size() * (CARD_W_PILE + 14.0)
+	var area_left := x   # `x` becomes a running cursor below - keep the start.
 	for slot: Dictionary in slots:
 		var cx: float = x + CARD_W_PILE / 2.0   # slot centre; cards are centred
 		var highlight: bool = slot.get("highlight", false)
@@ -471,16 +482,25 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		x += CARD_W_PILE + 14.0
 
+	return area_left
+
 
 # ---- card zones ------------------------------------------------------------
 
 ## A held hand, fanned on an arc. `face_up` also decides which way the fan
 ## curves: our own hand bows upward from a pivot below the frame, the
 ## opponent's bows downward from a pivot above it.
-func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
+##
+## Returns the rightmost x any card in the hand actually reaches, so callers
+## (deck info, see _build_deck_info) can start "to the right of the hand" at
+## the hand's REAL width for this render rather than a fixed guess - a
+## 3-card hand and a 20-card hand claim very different amounts of space, and
+## the fan's spread is capped independent of count (see FAN_DEG_MAX below),
+## so neither extreme is safe to assume from a constant.
+func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> float:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("hand", [])
 	if cards.is_empty():
-		return
+		return (PLAY_LEFT + PLAY_RIGHT) / 2.0
 	var w: float = CARD_W_HAND if face_up else CARD_W_OPP_HAND
 	var count: int = cards.size()
 	# Total arc grows with the card count but is capped, so a big hand gets
@@ -494,6 +514,7 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 	# Its centre is FAN_RADIUS away, far off-screen. Each card sits on the rim
 	# and is rotated to match, which is exactly how a real fanned hand behaves.
 	var pivot := Vector2(centre_x, y + FAN_RADIUS * dir)
+	var rightmost := centre_x
 
 	for i in count:
 		# `t` is this card's position along the fan as 0.0 -> 1.0.
@@ -512,6 +533,11 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 		# Rotating each card by its own angle is what makes it a fan rather
 		# than an arc of upright cards.
 		_card(id, pos, w, false, rad_to_deg(angle) * dir, _sleeve(player))
+		# w/2 ignores the extra width rotation adds - close enough, since a
+		# gap gets added on top of this at the call site anyway.
+		rightmost = maxf(rightmost, pos.x + w / 2.0)
+
+	return rightmost
 
 
 ## Splits one player's cards in play into the two rows KeyForge actually uses.
@@ -617,6 +643,15 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 ## the same two-row cluster rhythm as the stats beside them (name_y for the
 ## top row, icon_y for the bottom), not floating in the open mat.
 ##
+## Positioned to the RIGHT of the hand, between wherever this particular
+## hand actually ends (`left_x`) and wherever the pile slots actually begin
+## (`right_x`) - both computed and passed in by the caller rather than fixed
+## constants here, because both edges genuinely move: a 3-card hand and a
+## 20-card hand claim very different width (see _build_hand_row), and the
+## pile slots start earlier whenever prophecies or a token card add extra
+## ones (see _build_pile_slots). A fixed gap sized for the common case
+## collided with either edge under a fixture that did not match it.
+##
 ## Called separately from _build_band, and specifically AFTER both hands are
 ## drawn (see the call site in _ready) rather than from inside _build_band
 ## itself - a hand card's vertical reach overlaps its own band by design, so
@@ -625,23 +660,34 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 ##
 ## No click handling on the button - the same "reserve the space, don't wire
 ## it up yet" treatment as the card-zoom preview.
-func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_button: bool) -> void:
+func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_button: bool,
+		left_x: float, right_x: float) -> void:
 	var deck_name := str(player.get("deckData", {}).get("name", ""))
 	if deck_name.is_empty():
 		return
 
-	var name_label := _label(deck_name, 15, C_TEXT, Vector2(DECK_INFO_X, name_y))
-	name_label.size = Vector2(DECK_INFO_W, 22)
+	var gap := 24.0
+	var x := left_x + gap
+	var w := right_x - gap - x
+	# Degrades rather than draws garbage if two fixtures' worth of crowding
+	# ever met at once (a huge hand AND a prophecy-heavy board): skip instead
+	# of rendering text into a sliver too narrow to read.
+	if w < 60.0:
+		return
+
+	var name_label := _label(deck_name, 15, C_TEXT, Vector2(x, name_y))
+	name_label.size = Vector2(w, 22)
+	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	if not show_button:
 		return
 
-	var bw := 118.0
+	var bw := minf(118.0, w)
 	var bh := 26.0
 	var by := icon_y - bh / 2.0
-	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, bh), Color(0.20, 0.22, 0.27))
-	_rect(Vector2(DECK_INFO_X, by), Vector2(bw, 1), C_BAND_EDGE)
-	var bt := _label("Decklist", 12, C_TEXT, Vector2(DECK_INFO_X, by + 6))
+	_rect(Vector2(x, by), Vector2(bw, bh), Color(0.20, 0.22, 0.27))
+	_rect(Vector2(x, by), Vector2(bw, 1), C_BAND_EDGE)
+	var bt := _label("Decklist", 12, C_TEXT, Vector2(x, by + 6))
 	bt.size = Vector2(bw, 16)
 	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 

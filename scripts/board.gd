@@ -39,17 +39,27 @@ const PLAY_LEFT := 40.0
 const PLAY_RIGHT := 1290.0
 const DIVIDER_Y := 450.0
 
-const ROW_OPP_HAND := 168.0
+const ROW_OPP_HAND := 92.0
 const ROW_OPP_BOARD := 320.0
-const ROW_MY_BOARD := 550.0
-const ROW_MY_HAND := 715.0
+const ROW_MY_BOARD := 578.0
+## Deliberately below the frame: the hand hangs off the bottom edge, the way
+## Arena/Slay the Spire/Balatro hold it, so it stays out of the play area.
+const ROW_MY_HAND := 844.0
 
 const CARD_W_BOARD := 108.0
-const CARD_W_HAND := 115.0
-const CARD_W_OPP_HAND := 72.0
+const CARD_W_HAND := 134.0
+const CARD_W_OPP_HAND := 80.0
 const CARD_W_PILE := 56.0
 const CARD_GAP := 12.0
 const CARD_RATIO := 420.0 / 300.0
+
+# Hand fan: cards sit on a very shallow arc and overlap rather than sitting in
+# a spaced row. The pivot is far off-screen, so the curve stays subtle. Keep
+# the spread tight enough that consecutive cards overlap - a spread wide
+# enough to separate them stops reading as a held hand.
+const FAN_RADIUS := 1500.0
+const FAN_DEG_PER_CARD := 3.0
+const FAN_DEG_MAX := 20.0
 
 # ---- palette (single place to retheme) ------------------------------------
 const C_BAND := Color(0.106, 0.110, 0.125, 0.96)
@@ -77,11 +87,14 @@ func _ready() -> void:
 		return
 	_identify_players(state)
 
+	# Draw order matters: the opponent's hand tucks *behind* their band, and
+	# our own hand sits *in front* of ours, so both read as held cards rather
+	# than cards lying on the table.
 	_build_mat()
+	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_band(_opp, 0.0)
 	_build_band(_me, VIEW.y - BAND_H)
 
-	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_creature_row(_opp, ROW_OPP_BOARD)
 	_build_creature_row(_me, ROW_MY_BOARD)
 	_build_hand_row(_me, ROW_MY_HAND, true)
@@ -140,66 +153,64 @@ func _build_mat() -> void:
 
 # ---- stat band -------------------------------------------------------------
 
-## The dark printed band along a player's edge of the mat: identity, house
-## sigils, amber, key tokens, chains, then the pile slots at the far end.
+## The dark printed band along a player's edge of the mat. Everything is kept
+## in a tight cluster at the left and the pile slots at the right, so the
+## middle stays clear for the held hand to sit over.
 func _build_band(player: Dictionary, top: float) -> void:
 	_rect(Vector2(0, top), Vector2(VIEW.x, BAND_H), C_BAND)
 	var edge_y: float = top + BAND_H - 2.0 if top == 0.0 else top
 	_rect(Vector2(0, edge_y), Vector2(VIEW.x, 2), C_BAND_EDGE)
 
 	var stats: Dictionary = player.get("stats", {})
-	var mid: float = top + BAND_H / 2.0
-	var x := 24.0
+	var name_y: float = top + 12.0
+	var icon_y: float = top + 66.0
 
+	# Whose turn it is, as a gold edge stripe rather than a word - it reads at
+	# a glance and costs no horizontal room.
 	var is_active: bool = player.get("activePlayer", false)
-	var name_label := _label(str(player.get("name", "?")), 20,
-			C_ACTIVE if is_active else C_TEXT, Vector2(x, mid - 20))
-	name_label.size = Vector2(150, 24)
 	if is_active:
-		_label("active turn", 11, C_ACTIVE, Vector2(x, mid + 4))
-	x += 160.0
+		_rect(Vector2(0, top), Vector2(5, BAND_H), C_ACTIVE)
 
-	# House sigils - the active house is full size and bright, the other two
-	# dimmed, mirroring how the physical player picks one house per turn.
+	_label(str(player.get("name", "?")), 19, C_ACTIVE if is_active else C_TEXT,
+			Vector2(20, name_y))
+
+	# House sigils - the active house full size and bright, the other two
+	# dimmed, mirroring picking one house per turn.
 	var houses: Array = stats.get("houses", []) if stats.get("houses") is Array else []
 	var active_house: Variant = player.get("activeHouse")
+	var hx := 152.0
 	for house: Variant in houses:
 		var is_active_house: bool = (house == active_house)
-		var size := 40.0 if is_active_house else 30.0
 		var tex := _icon("house/%s" % house)
 		if tex != null:
-			var s := _sprite(tex, Vector2(x + 20, mid), size)
-			s.modulate = Color(1, 1, 1, 1.0 if is_active_house else 0.45)
-		x += 44.0
-	x += 16.0
+			var s := _sprite(tex, Vector2(hx, name_y + 15), 34.0 if is_active_house else 26.0)
+			s.modulate = Color(1, 1, 1, 1.0 if is_active_house else 0.40)
+		hx += 32.0
 
-	_stat_icon("amber", str(int(stats.get("amber", 0))), x, mid, C_AMBER, 34.0)
-	x += 78.0
+	# Dark Tidings only.
+	var tide := str(stats.get("tide", "neutral"))
+	if tide != "neutral":
+		var tide_color := Color(0.42, 0.88, 0.84) if tide == "high" else Color(0.46, 0.60, 0.88)
+		_label("TIDE %s" % tide.to_upper(), 13, tide_color, Vector2(hx + 14, name_y + 4))
+
+	var x := 20.0
+	x = _stat_icon("amber", str(int(stats.get("amber", 0))), x, icon_y, C_AMBER, 30.0)
 
 	# Key tokens, using the real forged/unforged component art.
 	for key_name: String in ["red", "blue", "yellow"]:
 		var forged: bool = (stats.get("keys", {}) as Dictionary).get(key_name, false)
 		var tex := _icon("%skey%s" % ["forged" if forged else "unforged", key_name])
 		if tex != null:
-			var s := _sprite(tex, Vector2(x + 21, mid), 42.0)
+			var s := _sprite(tex, Vector2(x + 16, icon_y), 32.0)
 			if not forged:
-				s.modulate = Color(1, 1, 1, 0.55)
-		x += 46.0
-	x += 14.0
+				s.modulate = Color(1, 1, 1, 0.50)
+		x += 32.0
+	x += 12.0
 
 	var chains := int(stats.get("chains", 0))
 	if chains > 0:
-		_stat_icon("chains", str(chains), x, mid, C_TEXT, 32.0)
-	x += 74.0
-
-	_stat_icon("keyCost", str(int(stats.get("keyCost", 6))), x, mid, C_DIM, 30.0)
-	x += 78.0
-
-	# Dark Tidings only.
-	var tide := str(stats.get("tide", "neutral"))
-	if tide != "neutral":
-		var tide_color := Color(0.42, 0.88, 0.84) if tide == "high" else Color(0.46, 0.60, 0.88)
-		_label("TIDE %s" % tide.to_upper(), 14, tide_color, Vector2(x, mid - 9))
+		x = _stat_icon("chains", str(chains), x, icon_y, C_TEXT, 26.0)
+	x = _stat_icon("keyCost", str(int(stats.get("keyCost", 6))), x, icon_y, C_DIM, 26.0)
 
 	_build_pile_slots(player, top)
 
@@ -256,17 +267,26 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 
 # ---- card zones ------------------------------------------------------------
 
+## A held hand, fanned on an arc. `face_up` also decides which way the fan
+## curves: our own hand bows upward from a pivot below the frame, the
+## opponent's bows downward from a pivot above it.
 func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("hand", [])
 	if cards.is_empty():
 		return
 	var w: float = CARD_W_HAND if face_up else CARD_W_OPP_HAND
-	var total: float = cards.size() * w + (cards.size() - 1) * CARD_GAP
-	var x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0 - total / 2.0 + w / 2.0
-	for card_data: Dictionary in cards:
-		var id: Variant = card_data.get("id") if face_up else null
-		_card(id, Vector2(x, y), w)
-		x += w + CARD_GAP
+	var count: int = cards.size()
+	var spread: float = minf(FAN_DEG_PER_CARD * count, FAN_DEG_MAX)
+	var centre_x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0
+	var dir: float = 1.0 if face_up else -1.0
+	var pivot := Vector2(centre_x, y + FAN_RADIUS * dir)
+
+	for i in count:
+		var t: float = 0.5 if count == 1 else float(i) / float(count - 1)
+		var angle: float = deg_to_rad(lerpf(-spread / 2.0, spread / 2.0, t))
+		var pos := pivot + Vector2(sin(angle), -cos(angle) * dir) * FAN_RADIUS
+		var id: Variant = cards[i].get("id") if face_up else null
+		_card(id, pos, w, false, rad_to_deg(angle) * dir)
 
 
 func _build_creature_row(player: Dictionary, y: float) -> void:
@@ -360,8 +380,10 @@ func _flatten_message(parts: Variant) -> String:
 
 # ---- helpers ---------------------------------------------------------------
 
-## card_id == null means face-down.
-func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false) -> Node2D:
+## card_id == null means face-down. `rot_deg` tilts the card (used by the hand
+## fan); exhausted cards ignore it and lie flat sideways.
+func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false,
+		rot_deg: float = 0.0) -> Node2D:
 	var card := CardScene.instantiate()
 	if card_id is String:
 		card.set_card(card_id)
@@ -369,6 +391,8 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		card.set_facedown()
 	card.set_display_width(width)
 	card.set_exhausted(exhausted)
+	if not exhausted:
+		card.rotation_degrees = rot_deg
 	card.position = pos
 
 	# Physical cards sit above the mat and cast a shadow - same sprite in
@@ -385,11 +409,13 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 	return card
 
 
-func _stat_icon(icon_name: String, value: String, x: float, mid: float, color: Color, size: float) -> void:
+## Draws an icon with its value beside it, and returns the x to carry on from.
+func _stat_icon(icon_name: String, value: String, x: float, mid: float, color: Color, size: float) -> float:
 	var tex := _icon(icon_name)
 	if tex != null:
 		_sprite(tex, Vector2(x + size / 2.0, mid), size)
-	_label(value, 20, color, Vector2(x + size + 6, mid - 14))
+	_label(value, 18, color, Vector2(x + size + 4, mid - 13))
+	return x + size + 4 + 14.0 * value.length() + 10.0
 
 
 func _icon(icon_name: String) -> Texture2D:

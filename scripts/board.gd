@@ -53,7 +53,7 @@ const CardScene := preload("res://scenes/Card.tscn")
 ## (server/game/player.js), that location only exists as a diff mid-game - so
 ## this exists purely to judge the size/position now, ahead of animation work
 ## actually spawning one when a real "play" diff arrives.
-@export var demo_resolving_action_id: String = ""
+@export var demo_resolving_action_id: String = "absolve"
 
 # ---- layout ---------------------------------------------------------------
 # Every magic number the layout depends on lives here rather than being buried
@@ -159,8 +159,13 @@ const PREVIEW_POS := Vector2(
 
 # A resolving action card reads bigger than anything else on the table - it
 # is the one moment everyone's attention should be on a single card - so it
-# is sized above even the hand cards, not just above the board ones.
-const ACTION_RESOLVE_W := 210.0
+# is sized above even the hand cards, not just above the board ones. 280 is
+# roughly what the card looked like it should be BEFORE this fix - the glow
+# behind it (see _build_resolving_action) was only ever meant to be a subtle
+# ~15% halo, but at the old 210 width that halo margin worked out to ~37px
+# per side, prominent enough that it read as "the actual target size," with
+# the real card sitting small inside it.
+const ACTION_RESOLVE_W := 280.0
 
 # NOTE on action cards: there is deliberately no reserved zone for them.
 # Physically a played action just gets set down wherever is open in the
@@ -701,7 +706,11 @@ func _build_resolving_action(card_id: String) -> void:
 	var h := ACTION_RESOLVE_W * CARD_RATIO
 	var center := Vector2((PLAY_LEFT + PLAY_RIGHT) / 2.0, DIVIDER_Y)
 
-	var glow := Vector2(ACTION_RESOLVE_W, h) * 1.35
+	# A halo, not a second box: ~15% bigger than the card, i.e. a ~21px margin
+	# per side at this card's width. At the card's old, smaller size this same
+	# 1.15 factor would have been an even smaller margin - it was a 1.35
+	# factor that made the halo read as its own oversized box before.
+	var glow := Vector2(ACTION_RESOLVE_W, h) * 1.15
 	_rect(center - glow / 2.0, glow, Color(C_ACTIVE.r, C_ACTIVE.g, C_ACTIVE.b, 0.12))
 
 	_card(card_id, center, ACTION_RESOLVE_W)

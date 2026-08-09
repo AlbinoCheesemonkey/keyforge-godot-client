@@ -1,4 +1,14 @@
+# =============================================================================
+# board.gd - draws a whole KeyForge table from one captured gamestate.
+# =============================================================================
+# Heavily commented on purpose - this file is the worked example for how the
+# client turns server data into things on screen.
+#
+# Node2D is the base node for anything positioned in 2D space. It draws nothing
+# itself; it is a container/anchor whose children draw relative to it. Compare
+# card.gd, which extends Sprite2D because a card *is* a picture.
 extends Node2D
+
 ## Static board mockup (prototype - branch: board-prototype).
 ##
 ## Renders one captured gamestate fixture exactly as the wire format hands it
@@ -14,6 +24,10 @@ extends Node2D
 ##
 ## Everything on screen is generated from the JSON; nothing is hand-placed.
 
+# `preload` loads at parse time (when the script is first compiled), so the
+# scene is ready before _ready() runs and costs nothing at instantiation.
+# `load` would instead fetch it at the moment the line executes. Preload only
+# works with a literal path, which is why it can be a const.
 const CardScene := preload("res://scenes/Card.tscn")
 
 ## Which captured gamestate to render. Swap for tide/prophecies/token.json to
@@ -33,11 +47,17 @@ const CardScene := preload("res://scenes/Card.tscn")
 @export var show_log: bool = false
 
 # ---- layout ---------------------------------------------------------------
-const VIEW := Vector2(1600, 900)
-const BAND_H := 104.0
-const PLAY_LEFT := 40.0
-const PLAY_RIGHT := 1290.0
-const DIVIDER_Y := 450.0
+# Every magic number the layout depends on lives here rather than being buried
+# in the drawing code, so the board can be re-proportioned by editing this
+# block alone. Godot's 2D origin (0,0) is the TOP-LEFT and y grows DOWNWARD -
+# so a bigger y is further down the screen, which is the opposite of graph
+# paper and a very common early trip-up.
+const VIEW := Vector2(1600, 900)      # must match project.godot's viewport
+const BAND_H := 104.0                 # height of each player's dark band
+const PLAY_LEFT := 40.0               # rows are centred between these two, not
+const PLAY_RIGHT := 1290.0            # in the whole window - the prompt panel
+                                      # occupies the space to the right
+const DIVIDER_Y := 450.0              # the mat's centre seam
 
 ## Mirror of ROW_MY_HAND: hangs off the top edge, over the opponent's band.
 const ROW_OPP_HAND := 56.0
@@ -52,17 +72,23 @@ const CARD_W_HAND := 134.0
 const CARD_W_OPP_HAND := 104.0
 const CARD_W_PILE := 56.0
 const CARD_GAP := 12.0
+# keyteki's card scans are 300x420, so height = width * 1.4. Everything sizes
+# cards by *width* and derives height from this, which means one number
+# controls a card's footprint.
 const CARD_RATIO := 420.0 / 300.0
 
 # Hand fan: cards sit on a very shallow arc and overlap rather than sitting in
 # a spaced row. The pivot is far off-screen, so the curve stays subtle. Keep
 # the spread tight enough that consecutive cards overlap - a spread wide
 # enough to separate them stops reading as a held hand.
-const FAN_RADIUS := 1500.0
-const FAN_DEG_PER_CARD := 3.0
-const FAN_DEG_MAX := 20.0
+const FAN_RADIUS := 1500.0            # distance to the (off-screen) pivot
+const FAN_DEG_PER_CARD := 3.0         # arc each extra card adds
+const FAN_DEG_MAX := 20.0             # ceiling, so 12 cards do not wrap around
 
 # ---- palette (single place to retheme) ------------------------------------
+# Godot Colors are 0.0-1.0 floats, NOT 0-255 bytes. The optional 4th value is
+# alpha, so Color(0, 0, 0, 0.30) is 30%-opacity black - used for shadows and
+# for tinting a panel without hiding what is behind it.
 const C_BAND := Color(0.106, 0.110, 0.125, 0.96)
 const C_BAND_EDGE := Color(0.82, 0.72, 0.42, 0.55)
 const C_TEXT := Color(0.94, 0.94, 0.92)
@@ -73,21 +99,35 @@ const C_AMBER := Color(0.98, 0.78, 0.28)
 const C_ACTIVE := Color(0.99, 0.87, 0.48)
 const C_PANEL := Color(0.09, 0.10, 0.12, 0.94)
 
+# Plain `var` (no @export) = internal state, not shown in the Inspector. The
+# leading underscore is a convention meaning "private, do not poke from
+# outside" - GDScript does not enforce it, it is a message to humans.
 var _me: Dictionary = {}
 var _opp: Dictionary = {}
 var _icons: Dictionary[String, Texture2D] = {}
 
 
+# _ready() is a Godot lifecycle callback: it fires once, automatically, after
+# this node and all its children have entered the scene tree. It is the normal
+# place to build things. Crucially it does NOT run while you are just looking
+# at the scene in the editor - which is why the editor viewport shows an empty
+# Node2D and everything only appears when you actually run the scene (F6).
 func _ready() -> void:
+	# Reading config from the environment lets one build render any fixture
+	# from the command line, which is how the screenshot checks work.
 	var env_fixture := OS.get_environment("BOARD_FIXTURE")
 	if not env_fixture.is_empty():
 		fixture_path = env_fixture
 
 	var state := _load_fixture()
+	# Bail out quietly if loading failed - _load_fixture already reported why.
 	if state.is_empty():
 		return
 	_identify_players(state)
 
+	# DRAW ORDER IS CHILD ORDER. Godot draws children in the order they were
+	# added, so later add_child calls paint on top of earlier ones. There is no
+	# z-index here; the sequence below *is* the layering, back to front.
 	# Both hands hang off their own edge of the frame and sit in front of the
 	# bands, mirroring each other - held cards, not cards on the table.
 	_build_mat()
@@ -109,11 +149,20 @@ func _ready() -> void:
 # ---- data ------------------------------------------------------------------
 
 func _load_fixture() -> Dictionary:
+	# FileAccess.open returns null on failure rather than throwing - GDScript
+	# has no exceptions, so checking return values is the norm.
 	var file := FileAccess.open(fixture_path, FileAccess.READ)
 	if file == null:
+		# push_error goes to the Output panel in red and flags the Debugger.
 		push_error("Board: fixture not found at %s - generate it with the capture spec (see godot-client-notes)" % fixture_path)
 		return {}
+	# JSON.parse_string returns a Variant: it could be a Dictionary, an Array,
+	# a number, or null if the text was malformed. `Variant` is GDScript's
+	# "any type" - you must narrow it before relying on it.
 	var parsed: Variant = JSON.parse_string(file.get_as_text())
+	# Two guards: is it a dictionary at all, and does it look like a gamestate?
+	# The `as Dictionary` cast tells the type checker what we have, so `.has()`
+	# resolves. Without it GDScript only knows it is a Variant.
 	if typeof(parsed) != TYPE_DICTIONARY or not (parsed as Dictionary).has("players"):
 		push_error("Board: fixture at %s is not a gamestate object" % fixture_path)
 		return {}
@@ -123,6 +172,8 @@ func _load_fixture() -> Dictionary:
 func _identify_players(state: Dictionary) -> void:
 	# The serializer only includes a "deck" pile for the player this copy of
 	# the state was built for - that asymmetry is the reliable marker.
+	# Typing the loop variable (`player: Dictionary`) means `player.get(...)`
+	# autocompletes and type-checks inside the loop body.
 	for player: Dictionary in state["players"].values():
 		if (player.get("cardPiles", {}) as Dictionary).has("deck"):
 			_me = player
@@ -135,15 +186,21 @@ func _identify_players(state: Dictionary) -> void:
 func _build_mat() -> void:
 	var mat_tex := _load_external(mat_texture_path)
 	if mat_tex != null:
+		# TextureRect is a Control (UI) node rather than a Sprite2D, chosen
+		# purely for STRETCH_TILE: it repeats a small texture to fill a large
+		# area, so a ~900px marble tile covers the whole 1600x900 table.
 		var mat := TextureRect.new()
 		mat.texture = mat_tex
 		mat.stretch_mode = TextureRect.STRETCH_TILE
 		mat.size = VIEW
 		add_child(mat)
 	else:
+		# Fallback so a missing texture gives a plain neutral table instead of
+		# a black void that looks like a crash.
 		_rect(Vector2.ZERO, VIEW, Color(0.80, 0.79, 0.76))
 
 	# Soft vignette so the mat reads as a lit surface rather than flat paper.
+	# These are just translucent black bars over the top and bottom strips.
 	_rect(Vector2.ZERO, Vector2(VIEW.x, 90), Color(0, 0, 0, 0.10))
 	_rect(Vector2(0, VIEW.y - 90), Vector2(VIEW.x, 90), Color(0, 0, 0, 0.10))
 
@@ -156,17 +213,24 @@ func _build_mat() -> void:
 ## The dark printed band along a player's edge of the mat. Everything is kept
 ## in a tight cluster at the left and the pile slots at the right, so the
 ## middle stays clear for the held hand to sit over.
+# `top` is the band's y position, which is the only difference between the two
+# players' bands - passing it in means one function serves both.
 func _build_band(player: Dictionary, top: float) -> void:
 	_rect(Vector2(0, top), Vector2(VIEW.x, BAND_H), C_BAND)
+	# The gold trim goes on whichever side faces the play area: the bottom edge
+	# for the top band, the top edge for the bottom band.
 	var edge_y: float = top + BAND_H - 2.0 if top == 0.0 else top
 	_rect(Vector2(0, edge_y), Vector2(VIEW.x, 2), C_BAND_EDGE)
 
+	# `.get(key, default)` never raises on a missing key - essential here,
+	# because the wire format genuinely omits fields (see the class docs).
 	var stats: Dictionary = player.get("stats", {})
-	var name_y: float = top + 12.0
-	var icon_y: float = top + 66.0
+	var name_y: float = top + 12.0   # first row of the cluster
+	var icon_y: float = top + 66.0   # second row
 
 	# Whose turn it is, as a gold edge stripe rather than a word - it reads at
-	# a glance and costs no horizontal room.
+	# a glance and costs no horizontal room. That mattered: an earlier version
+	# spelled it out and the wide stat row left nowhere for the hand to sit.
 	var is_active: bool = player.get("activePlayer", false)
 	if is_active:
 		_rect(Vector2(0, top), Vector2(5, BAND_H), C_ACTIVE)
@@ -176,28 +240,39 @@ func _build_band(player: Dictionary, top: float) -> void:
 
 	# House sigils - the active house full size and bright, the other two
 	# dimmed, mirroring picking one house per turn.
+	# The `if ... is Array else []` guard defends against the key being absent
+	# or null; iterating null would crash.
 	var houses: Array = stats.get("houses", []) if stats.get("houses") is Array else []
 	var active_house: Variant = player.get("activeHouse")
-	var hx := 152.0
+	var hx := 152.0   # running x cursor, advanced by each sigil drawn
 	for house: Variant in houses:
 		var is_active_house: bool = (house == active_house)
 		var tex := _icon("house/%s" % house)
+		# Icons can legitimately be missing (a house we have no art for), so
+		# every icon lookup is null-checked rather than assumed.
 		if tex != null:
 			var s := _sprite(tex, Vector2(hx, name_y + 15), 34.0 if is_active_house else 26.0)
+			# `modulate` multiplies the node's colour; alpha < 1 fades it.
 			s.modulate = Color(1, 1, 1, 1.0 if is_active_house else 0.40)
 		hx += 32.0
 
-	# Dark Tidings only.
+	# Dark Tidings only. Absent from every other set's state, so it is only
+	# drawn when the value is something other than the "neutral" default.
 	var tide := str(stats.get("tide", "neutral"))
 	if tide != "neutral":
 		var tide_color := Color(0.42, 0.88, 0.84) if tide == "high" else Color(0.46, 0.60, 0.88)
 		_label("TIDE %s" % tide.to_upper(), 13, tide_color, Vector2(hx + 14, name_y + 4))
 
+	# Second row. `x` is a cursor again: each _stat_icon returns the x to
+	# continue from, so items pack tightly regardless of how wide the numbers
+	# are (amber 5 versus amber 12 shift what follows).
 	var x := 20.0
 	x = _stat_icon("amber", str(int(stats.get("amber", 0))), x, icon_y, C_AMBER, 30.0)
 
 	# Key tokens, using the real forged/unforged component art.
 	for key_name: String in ["red", "blue", "yellow"]:
+		# NOTE: keys is an OBJECT ({red: bool, blue: bool, yellow: bool}), not
+		# a count. Assuming a number here silently renders "no keys forged".
 		var forged: bool = (stats.get("keys", {}) as Dictionary).get(key_name, false)
 		var tex := _icon("%skey%s" % ["forged" if forged else "unforged", key_name])
 		if tex != null:
@@ -207,6 +282,8 @@ func _build_band(player: Dictionary, top: float) -> void:
 		x += 32.0
 	x += 12.0
 
+	# Chains are usually 0, so the icon is skipped entirely rather than shown
+	# as a permanent "0" that means nothing.
 	var chains := int(stats.get("chains", 0))
 	if chains > 0:
 		x = _stat_icon("chains", str(chains), x, icon_y, C_TEXT, 26.0)
@@ -222,9 +299,15 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 	var pile_h := CARD_W_PILE * CARD_RATIO
 	var mid: float = top + 8.0 + pile_h / 2.0
 	var discard: Array = piles.get("discard", [])
+	# Counts come from numDeckCards/numArchivesCards, which exist for BOTH
+	# players, rather than from the pile arrays - the opponent's deck array is
+	# not in the JSON at all, and their archive is hidden.
 	var deck_count := int(player.get("numDeckCards", 0))
 	var archives_count := int(player.get("numArchivesCards", 0))
 
+	# Describing the slots as data, then drawing them in one loop below, keeps
+	# the drawing code identical for the fixed piles and the optional
+	# set-specific ones. Adding a new zone means appending a dictionary.
 	var slots: Array[Dictionary] = [
 		{"label": "DECK", "count": deck_count, "top_id": null, "stack": true},
 		{"label": "DISCARD", "count": discard.size(),
@@ -233,6 +316,7 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 	]
 
 	# Extra slots for the set-specific "37th card" mechanics, when present.
+	# Both are simply absent from states of other sets, so presence is the test.
 	var token_card: Variant = player.get("tokenCard")
 	if token_card is Dictionary:
 		slots.append({"label": "TOKEN", "count": 1, "top_id": (token_card as Dictionary).get("id"), "stack": false})
@@ -241,25 +325,36 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 		slots.append({"label": "PROPHECY", "count": 1, "top_id": prophecy.get("id"), "stack": false,
 				"highlight": prophecy.get("activeProphecy", false)})
 
+	# Right-align the whole group: start far enough left that the last slot
+	# ends 24px from the window edge, whatever the slot count turned out to be.
 	var x: float = VIEW.x - 24.0 - slots.size() * (CARD_W_PILE + 14.0)
 	for slot: Dictionary in slots:
-		var cx: float = x + CARD_W_PILE / 2.0
+		var cx: float = x + CARD_W_PILE / 2.0   # slot centre; cards are centred
 		var highlight: bool = slot.get("highlight", false)
+		# The printed recess: a slightly oversized dark rectangle behind the
+		# card, so an empty slot still reads as a place a card belongs.
 		_rect(Vector2(cx - CARD_W_PILE / 2.0 - 3, mid - pile_h / 2.0 - 3),
 				Vector2(CARD_W_PILE + 6, pile_h + 6),
 				C_ACTIVE * Color(1, 1, 1, 0.35) if highlight else C_SLOT)
+		# 1px lighter line along the top edge = a shallow bevel.
 		_rect(Vector2(cx - CARD_W_PILE / 2.0 - 3, mid - pile_h / 2.0 - 3), Vector2(CARD_W_PILE + 6, 1), C_SLOT_EDGE)
 
 		var count: int = slot["count"]
 		var back: String = _sleeve(player)
 		if count > 0:
 			if slot["stack"]:
+				# Three offset backs suggest depth without drawing 23 cards.
 				for i in range(mini(3, count)):
 					_card(null, Vector2(cx + i * 2 - 2, mid + i * 2 - 2), CARD_W_PILE, false, 0.0, back)
 			else:
+				# top_id null here means face-down (e.g. archives are hidden).
 				_card(slot["top_id"], Vector2(cx, mid), CARD_W_PILE, false, 0.0, back)
 
+		# Single-card zones read better without a redundant "1".
 		var text: String = slot["label"] if count <= 1 else "%s %d" % [slot["label"], count]
+		# Labels are positioned by their top-left corner, so to centre text
+		# under a slot we start it half its width to the left and let the
+		# label's own alignment do the centring.
 		var label := _label(text, 10, C_DIM, Vector2(cx - 45, mid + pile_h / 2.0 + 6))
 		label.size = Vector2(90, 12)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -277,16 +372,34 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 		return
 	var w: float = CARD_W_HAND if face_up else CARD_W_OPP_HAND
 	var count: int = cards.size()
+	# Total arc grows with the card count but is capped, so a big hand gets
+	# denser rather than wider. `minf` is the float version of min.
 	var spread: float = minf(FAN_DEG_PER_CARD * count, FAN_DEG_MAX)
 	var centre_x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0
+	# `dir` flips the whole construction for the opponent: +1 puts the pivot
+	# below the hand (arc bows up), -1 puts it above (arc bows down).
 	var dir: float = 1.0 if face_up else -1.0
+	# THE KEY IDEA: imagine a huge wheel whose rim passes through the hand.
+	# Its centre is FAN_RADIUS away, far off-screen. Each card sits on the rim
+	# and is rotated to match, which is exactly how a real fanned hand behaves.
 	var pivot := Vector2(centre_x, y + FAN_RADIUS * dir)
 
 	for i in count:
+		# `t` is this card's position along the fan as 0.0 -> 1.0.
+		# The count == 1 guard avoids dividing by zero for a single card.
 		var t: float = 0.5 if count == 1 else float(i) / float(count - 1)
+		# Map t onto the angular spread: leftmost card at -spread/2, rightmost
+		# at +spread/2. lerpf(a, b, t) interpolates between a and b.
+		# Godot's trig functions take radians, hence deg_to_rad.
 		var angle: float = deg_to_rad(lerpf(-spread / 2.0, spread / 2.0, t))
+		# Standard polar-to-cartesian: step out from the pivot by FAN_RADIUS at
+		# this angle. sin drives horizontal spread, cos vertical; `-cos * dir`
+		# points back toward the screen from wherever the pivot sits.
 		var pos := pivot + Vector2(sin(angle), -cos(angle) * dir) * FAN_RADIUS
+		# Opponent hands are face-down: pass null instead of a card id.
 		var id: Variant = cards[i].get("id") if face_up else null
+		# Rotating each card by its own angle is what makes it a fan rather
+		# than an arc of upright cards.
 		_card(id, pos, w, false, rad_to_deg(angle) * dir, _sleeve(player))
 
 
@@ -295,6 +408,8 @@ func _build_creature_row(player: Dictionary, y: float) -> void:
 	if cards.is_empty():
 		return
 	# A sideways (exhausted) card eats its own height in horizontal space.
+	# So widths are measured first, then the row is centred - you cannot centre
+	# correctly until you know the true total.
 	var widths: Array[float] = []
 	for card_data: Dictionary in cards:
 		widths.append(CARD_W_BOARD * CARD_RATIO if card_data.get("exhausted", false) else CARD_W_BOARD)
@@ -303,6 +418,8 @@ func _build_creature_row(player: Dictionary, y: float) -> void:
 		total += w
 	var x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0 - total / 2.0
 	for i in cards.size():
+		# Cards are positioned by their CENTRE, so advance half a width, place,
+		# then advance the other half plus the gap.
 		x += widths[i] / 2.0
 		_card(cards[i].get("id"), Vector2(x, y), CARD_W_BOARD, cards[i].get("exhausted", false))
 		x += widths[i] / 2.0 + CARD_GAP
@@ -315,30 +432,36 @@ func _build_creature_row(player: Dictionary, y: float) -> void:
 func _build_prompt(player: Dictionary) -> void:
 	var prompt_title: Variant = player.get("promptTitle")
 	var menu_title: Variant = player.get("menuTitle")
+	# No prompt for this player: draw nothing at all rather than an empty box.
 	if prompt_title == null and menu_title == null:
 		return
+	# menuTitle is sometimes a plain string and sometimes {text, values} - the
+	# server uses the dictionary form when the message has substitutions.
 	if menu_title is Dictionary:
 		menu_title = (menu_title as Dictionary).get("text", "")
 
 	var pos := Vector2(1318, 372)
 	var size := Vector2(258, 168)
+	# Drop shadow first (offset, translucent black), then the panel over it.
 	_rect(pos + Vector2(3, 4), size, Color(0, 0, 0, 0.30))
 	_rect(pos, size, C_PANEL)
-	_rect(pos, Vector2(size.x, 30), Color(1, 1, 1, 0.05))
+	_rect(pos, Vector2(size.x, 30), Color(1, 1, 1, 0.05))   # title bar
 	_rect(pos + Vector2(0, 30), Vector2(size.x, 1), C_BAND_EDGE)
 
 	if prompt_title != null:
 		var t := _label(str(prompt_title).to_upper(), 14, C_ACTIVE, pos + Vector2(0, 7))
+		# Give the label the panel's full width so centring works against it.
 		t.size = Vector2(size.x, 20)
 		t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if menu_title != null:
 		var m := _label(str(menu_title), 13, C_DIM, pos + Vector2(14, 44))
 		m.size = Vector2(size.x - 28, 60)
+		# Prompts can be long sentences, so wrap instead of overflowing.
 		m.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	var buttons: Variant = player.get("buttons")
 	if buttons is Array and not (buttons as Array).is_empty():
-		var by: float = pos.y + size.y - 44
+		var by: float = pos.y + size.y - 44   # stack upward from the bottom
 		for button: Dictionary in buttons:
 			_rect(Vector2(pos.x + 14, by), Vector2(size.x - 28, 30), Color(0.20, 0.22, 0.27))
 			_rect(Vector2(pos.x + 14, by), Vector2(size.x - 28, 1), C_BAND_EDGE)
@@ -355,6 +478,8 @@ func _build_log(state: Dictionary) -> void:
 	var size := Vector2(258, 230)
 	_rect(pos, size, C_PANEL)
 	var y: float = pos.y + 8
+	# slice() takes the tail of the array; maxi() clamps at 0 so a short log
+	# does not produce a negative start index.
 	for entry: Dictionary in messages.slice(maxi(0, messages.size() - 9)):
 		var line := _label(_flatten_message(entry.get("message", [])), 11, C_DIM, Vector2(pos.x + 10, y))
 		line.size = Vector2(size.x - 20, 24)
@@ -365,6 +490,7 @@ func _build_log(state: Dictionary) -> void:
 ## keyteki log entries are arrays mixing plain strings, numbers and objects
 ## carrying a name/label - flatten them into something printable.
 func _flatten_message(parts: Variant) -> String:
+	# Defensive on both ends: the field is usually an Array but not always.
 	if parts is String:
 		return parts
 	if not (parts is Array):
@@ -373,6 +499,7 @@ func _flatten_message(parts: Variant) -> String:
 	for part: Variant in parts:
 		if part is Dictionary:
 			var d := part as Dictionary
+			# Card/player references carry a "name"; links carry a "label".
 			out += str(d.get("name", d.get("label", "")))
 		else:
 			out += str(part)
@@ -380,25 +507,37 @@ func _flatten_message(parts: Variant) -> String:
 
 
 # ---- helpers ---------------------------------------------------------------
+# Small factory functions. Everything on screen is created in code, so these
+# keep the building functions above readable rather than drowning in
+# five-line node setups.
 
 ## card_id == null means face-down. `rot_deg` tilts the card (used by the hand
 ## fan); exhausted cards ignore it and lie flat sideways. `back` picks which
 ## sleeve colour a face-down card wears.
 func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false,
 		rot_deg: float = 0.0, back: String = "blue") -> Node2D:
+	# instantiate() makes a fresh copy of the Card scene - the equivalent of
+	# constructing an object from a class. The preloaded scene is the template;
+	# each call produces an independent node.
 	var card := CardScene.instantiate()
 	if card_id is String:
 		card.set_card(card_id)
 	else:
 		card.set_facedown(back)
+	# Order matters: set the texture first, because set_display_width divides
+	# by the texture's width and would do nothing on a card with no texture.
 	card.set_display_width(width)
 	card.set_exhausted(exhausted)
+	# Exhausted already means rotated 90 degrees, so a fan tilt would fight it.
 	if not exhausted:
 		card.rotation_degrees = rot_deg
 	card.position = pos
 
 	# Physical cards sit above the mat and cast a shadow - same sprite in
 	# black, nudged, added first so it draws underneath.
+	# `self_modulate` tints only this node; `modulate` would also tint its
+	# children. Reusing the card's own texture means the shadow matches the
+	# card's silhouette exactly, rounded corners and all.
 	var shadow := Sprite2D.new()
 	shadow.texture = card.texture
 	shadow.scale = card.scale
@@ -407,6 +546,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 	shadow.position = pos + Vector2(3, 5)
 	add_child(shadow)
 
+	# Added second, so the card paints over its own shadow.
 	add_child(card)
 	return card
 
@@ -415,28 +555,41 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 func _stat_icon(icon_name: String, value: String, x: float, mid: float, color: Color, size: float) -> float:
 	var tex := _icon(icon_name)
 	if tex != null:
+		# Sprites are centred on their position; the +size/2 converts the
+		# left-edge cursor `x` into a centre point.
 		_sprite(tex, Vector2(x + size / 2.0, mid), size)
+	# Labels anchor top-left, so shift up by roughly half the text height.
 	_label(value, 18, color, Vector2(x + size + 4, mid - 13))
+	# Rough advance: 14px per digit. Approximate on purpose - measuring real
+	# text width needs a font lookup, and this is close enough for a HUD.
 	return x + size + 4 + 14.0 * value.length() + 10.0
 
 
 ## Each side sleeves their deck differently, so a face-down card always says
 ## whose it is without needing a label.
 func _sleeve(player: Dictionary) -> String:
+	# Dictionaries compare by reference here: _me holds the same object we
+	# stored in _identify_players, so this is an identity test.
 	return "blue" if player == _me else "red"
 
 
 func _icon(icon_name: String) -> Texture2D:
+	# Same caching rationale as card.gd: the key tokens and sigils are drawn
+	# for both players, so each PNG is decoded once per run.
 	if _icons.has(icon_name):
 		return _icons[icon_name]
 	var tex := _load_external(ui_icon_dir.path_join(icon_name + ".png"))
 	if tex == null:
+		# Warn rather than error: a missing icon costs one glyph, not the board.
 		push_warning("Board: missing icon '%s' in %s" % [icon_name, ui_icon_dir])
 	else:
+		# Only successful loads are cached, so a file appearing later is picked
+		# up on the next run instead of being remembered as missing.
 		_icons[icon_name] = tex
 	return tex
 
 
+## Reads an image from anywhere on disk (not just res://) and uploads it.
 func _load_external(path: String) -> Texture2D:
 	if not FileAccess.file_exists(path):
 		return null
@@ -447,6 +600,8 @@ func _load_external(path: String) -> Texture2D:
 
 
 func _sprite(tex: Texture2D, pos: Vector2, display_size: float) -> Sprite2D:
+	# Sprite2D.new() creates a node that is NOT in the scene tree yet - nothing
+	# renders until add_child puts it there.
 	var s := Sprite2D.new()
 	s.texture = tex
 	s.position = pos
@@ -459,8 +614,13 @@ func _label(text: String, font_size: int, color: Color, pos: Vector2) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.position = pos
+	# Theme overrides change this one node's appearance without defining a
+	# whole Theme resource. The override *name* must match Godot's internal
+	# property name exactly ("font_size", "font_color"), or it silently does
+	# nothing - a common and confusing gotcha.
 	label.add_theme_font_size_override("font_size", font_size)
 	label.add_theme_color_override("font_color", color)
+	# A 1px dark shadow keeps light text legible over the pale marble mat.
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.55))
 	label.add_theme_constant_override("shadow_offset_x", 1)
 	label.add_theme_constant_override("shadow_offset_y", 1)
@@ -469,6 +629,9 @@ func _label(text: String, font_size: int, color: Color, pos: Vector2) -> Label:
 
 
 func _rect(pos: Vector2, size: Vector2, color: Color) -> ColorRect:
+	# ColorRect is the simplest possible "filled rectangle" node. Used here for
+	# bands, slots, panels, shadows and separator lines - a 1px-tall rect is a
+	# perfectly good line.
 	var rect := ColorRect.new()
 	rect.position = pos
 	rect.size = size
@@ -485,8 +648,14 @@ func _maybe_screenshot() -> void:
 	var out := OS.get_environment("BOARD_SCREENSHOT")
 	if out.is_empty():
 		return
+	# `await` pauses this function until the signal fires, without blocking the
+	# engine. We need the frame to have actually been drawn before reading it
+	# back - two frames because the first completes the frame that was already
+	# in flight when _ready ran, and the second is the one containing our nodes.
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
+	# Pull the rendered frame off the GPU back into a CPU-side Image so it can
+	# be written to disk.
 	var image := get_viewport().get_texture().get_image()
 	print("[Board] screenshot saved to %s (err=%d)" % [out, image.save_png(out)])
 	get_tree().quit()

@@ -479,15 +479,13 @@ func _build_play_row(cards: Array, y: float, centred: bool) -> void:
 
 ## A card in play, plus any upgrades attached to it.
 ##
-## Physically an upgrade is slid UNDER its creature and turns with it, so on
-## an exhausted (sideways) creature it really does stick out to the side - see
-## the Mars creature in the livestream reference photo. On screen that
-## sideways offset grows the ROW'S width unpredictably, right when rows are
-## already tightest (a crowded board of exhausted creatures), so the stack is
-## kept vertical here regardless of exhaustion: less literal, but it can never
-## collide with a neighbouring card. The upgrade sprite itself still rotates
-## with the creature, so it still reads as attached and exhausted - only the
-## stacking DIRECTION is pinned to screen-up instead of card-up.
+## Upgrades stay upright and stacked straight up, whatever the creature
+## underneath does: when the creature exhausts (rotates sideways), its
+## upgrades neither move nor rotate - only the creature card turns. This
+## trades some physical literalness (an upgrade is really slid under its
+## creature and would turn with it) for something that can never collide with
+## a neighbouring card in a crowded row, and for upgrades that stay easy to
+## read regardless of board state.
 ##
 ## They are drawn first, so they sit behind the creature. The stack is
 ## centred on `pos`, so adding upgrades grows the group evenly rather than
@@ -505,8 +503,10 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 
 	for i in upgrades.size():
 		# i = 0 is furthest back, so it sticks out the most (highest).
+		# Upgrades are never exhausted visually - `false` is passed regardless
+		# of the creature's own state.
 		var up_y: float = base.y - (upgrades.size() - i) * UPGRADE_PEEK
-		_card(upgrades[i].get("id"), Vector2(base.x, up_y), CARD_W_BOARD, exhausted)
+		_card(upgrades[i].get("id"), Vector2(base.x, up_y), CARD_W_BOARD, false)
 
 	_card(card_data.get("id"), base, CARD_W_BOARD, exhausted)
 

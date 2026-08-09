@@ -1,72 +1,90 @@
 extends Sprite2D
 ## A single KeyForge card. Tell it which card to be with set_card(), or make
-## it a face-down card with set_facedown().
+## it face-down with set_facedown().
+##
+## Art is never shipped with this project - card faces belong to Ghost
+## Galaxy/FFG and the cardback is derived from official sleeve art. Both are
+## read from local folders at runtime, so nothing proprietary is committed.
 
-## Card art is not shipped with this project - it belongs to Ghost Galaxy/FFG.
-## Point this at the public/img/cards/ folder of a local keyteki checkout
-## (populated by keyteki's `npm run fetchdata`).
+## public/img/cards/ inside a local keyteki checkout (populated by keyteki's
+## `npm run fetchdata`).
 @export var card_art_dir: String = "/home/mikey/dev/keyforge/keyteki/public/img/cards/"
 
-## Textures loaded from disk are cached so many cards sharing art (or the
-## cardback) don't re-read and re-upload the same pixels.
-static var _tex_cache: Dictionary = {}
-static var _cardback_tex: ImageTexture
+## Cardback image, generated from black KeyForge sleeve art.
+@export var cardback_path: String = "/home/mikey/dev/keyforge/local-assets/cardback_black.png"
+
+## Physical cards have rounded corners; the scanned faces are square-cut, so
+## the corners get masked out on load to stop them reading as flat rectangles.
+const CORNER_RADIUS := 16
+
+static var _tex_cache: Dictionary[String, Texture2D] = {}
 
 
-## Loads this card's art by its keyteki card id (e.g. "ancient-bear").
+## Loads this card's face by its keyteki card id (e.g. "ancient-bear").
 func set_card(card_id: String) -> void:
-	var path := card_art_dir.path_join(card_id + ".png")
-	var tex := _load_texture(path)
+	var tex := _load_texture(card_art_dir.path_join(card_id + ".png"))
 	if tex == null:
-		push_warning("Card: no art found for '%s' at %s" % [card_id, path])
+		push_warning("Card: no art for '%s' in %s" % [card_id, card_art_dir])
 		set_facedown()
 		return
 	texture = tex
 
 
-## Shows the card back instead of a face.
+## Shows the card back.
 func set_facedown() -> void:
-	texture = _get_cardback()
+	texture = _load_texture(cardback_path)
 
 
-## Exhausted cards lie sideways, same convention as the web client.
+## Exhausted cards lie sideways, the same convention the web client uses.
 func set_exhausted(exhausted: bool = true) -> void:
 	rotation_degrees = 90.0 if exhausted else 0.0
 
 
-## Scales the sprite so the card face renders w pixels wide, whatever the
-## source art resolution is. Call after set_card()/set_facedown().
+## Scales the sprite so the card renders `w` pixels wide whatever the source
+## resolution is. Call after set_card()/set_facedown().
 func set_display_width(w: float) -> void:
-	if texture == null:
-		return
-	var s := w / float(texture.get_width())
-	scale = Vector2(s, s)
+	if texture != null:
+		scale = Vector2.ONE * (w / float(texture.get_width()))
 
 
-static func _load_texture(path: String) -> ImageTexture:
+static func _load_texture(path: String) -> Texture2D:
 	if _tex_cache.has(path):
 		return _tex_cache[path]
-	# load() only works on files Godot imported from res://. Card art lives
-	# outside the project, so it has to be read from disk at runtime instead
-	# and turned into a texture by hand.
+	# load() only handles files Godot imported from res://. This art lives
+	# outside the project, so it is read from disk and converted by hand.
 	if not FileAccess.file_exists(path):
 		return null
 	var image := Image.load_from_file(path)
 	if image == null:
 		return null
+	_round_corners(image, CORNER_RADIUS)
 	var tex := ImageTexture.create_from_image(image)
 	_tex_cache[path] = tex
 	return tex
 
 
-## keyteki ships no cardback image either (art arrives via fetchdata, and
-## backs aren't part of it), so draw a plain one: dark field, light border.
-static func _get_cardback() -> ImageTexture:
-	if _cardback_tex != null:
-		return _cardback_tex
-	var img := Image.create(300, 420, false, Image.FORMAT_RGB8)
-	img.fill(Color(0.42, 0.36, 0.20))
-	img.fill_rect(Rect2i(6, 6, 288, 408), Color(0.10, 0.12, 0.18))
-	img.fill_rect(Rect2i(24, 24, 252, 372), Color(0.13, 0.16, 0.25))
-	_cardback_tex = ImageTexture.create_from_image(img)
-	return _cardback_tex
+## Punches transparent corners into an image, in place. Only the four corner
+## squares are touched, so this stays cheap regardless of image size.
+static func _round_corners(image: Image, radius: int) -> void:
+	image.convert(Image.FORMAT_RGBA8)
+	var w := image.get_width()
+	var h := image.get_height()
+	var r := mini(radius, mini(w, h) / 2)
+	for cx in [0, 1]:
+		for cy in [0, 1]:
+			# Centre of the rounding arc for this corner.
+			var ox := r if cx == 0 else w - r
+			var oy := r if cy == 0 else h - r
+			for px in range(r):
+				for py in range(r):
+					var x := px if cx == 0 else w - 1 - px
+					var y := py if cy == 0 else h - 1 - py
+					var dist := Vector2(x - ox, y - oy).length()
+					if dist > float(r):
+						var c := image.get_pixel(x, y)
+						c.a = 0.0
+						image.set_pixel(x, y, c)
+					elif dist > float(r) - 1.0:
+						var c2 := image.get_pixel(x, y)
+						c2.a = float(r) - dist  # 1px feather
+						image.set_pixel(x, y, c2)

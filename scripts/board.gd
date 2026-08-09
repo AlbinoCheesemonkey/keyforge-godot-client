@@ -479,18 +479,19 @@ func _build_play_row(cards: Array, y: float, centred: bool) -> void:
 
 ## A card in play, plus any upgrades attached to it.
 ##
-## An upgrade is physically slid UNDER its creature and pulled out past the
-## creature's top edge far enough to read. Two consequences:
+## Physically an upgrade is slid UNDER its creature and turns with it, so on
+## an exhausted (sideways) creature it really does stick out to the side - see
+## the Mars creature in the livestream reference photo. On screen that
+## sideways offset grows the ROW'S width unpredictably, right when rows are
+## already tightest (a crowded board of exhausted creatures), so the stack is
+## kept vertical here regardless of exhaustion: less literal, but it can never
+## collide with a neighbouring card. The upgrade sprite itself still rotates
+## with the creature, so it still reads as attached and exhausted - only the
+## stacking DIRECTION is pinned to screen-up instead of card-up.
 ##
-##  - they are drawn first, so they sit behind the creature;
-##  - the offset is applied in the CARD'S OWN rotated frame, not in screen
-##    space. Because the upgrade is under the card, it turns with it, so an
-##    exhausted (sideways) creature has its upgrades sticking out sideways on
-##    screen too. Offsetting in screen space instead makes them slide off the
-##    wrong edge the moment a creature exhausts.
-##
-## The stack is centred on `pos`, so adding upgrades grows the group evenly
-## rather than shunting the creature off its row.
+## They are drawn first, so they sit behind the creature. The stack is
+## centred on `pos`, so adding upgrades grows the group evenly rather than
+## shunting the creature off its row.
 func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 	var upgrades: Array = card_data.get("upgrades", []) if card_data.get("upgrades") is Array else []
 	var exhausted: bool = card_data.get("exhausted", false)
@@ -498,17 +499,14 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 		_card(card_data.get("id"), pos, CARD_W_BOARD, exhausted)
 		return
 
-	# "Up" as the card sees it: straight up when ready, rotated a quarter turn
-	# along with the card when exhausted.
-	var card_up := Vector2.UP.rotated(deg_to_rad(90.0 if exhausted else 0.0))
-	# Shift the creature back down its own axis by half the stack, so the whole
-	# group stays centred on the row.
-	var base := pos - card_up * (upgrades.size() * UPGRADE_PEEK / 2.0)
+	# Shift the creature down by half the stack, so the whole group stays
+	# centred on the row instead of the creature sitting at the row's edge.
+	var base := pos + Vector2(0, upgrades.size() * UPGRADE_PEEK / 2.0)
 
 	for i in upgrades.size():
-		# i = 0 is furthest back, so it sticks out the most.
-		_card(upgrades[i].get("id"), base + card_up * ((upgrades.size() - i) * UPGRADE_PEEK),
-				CARD_W_BOARD, exhausted)
+		# i = 0 is furthest back, so it sticks out the most (highest).
+		var up_y: float = base.y - (upgrades.size() - i) * UPGRADE_PEEK
+		_card(upgrades[i].get("id"), Vector2(base.x, up_y), CARD_W_BOARD, exhausted)
 
 	_card(card_data.get("id"), base, CARD_W_BOARD, exhausted)
 

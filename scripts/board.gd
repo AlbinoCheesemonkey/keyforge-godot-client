@@ -97,6 +97,24 @@ const FAN_DEG_MAX := 20.0             # ceiling, so 12 cards do not wrap around
 # enough to actually read, which is the look being copied here.
 const UPGRADE_PEEK := 24.0
 
+# Zoomed card preview: reserved space only for now - nothing drives it yet.
+# Sits above the prompt panel in the same right-hand column, sized like a
+# real (if large) card via CARD_RATIO rather than an arbitrary rectangle.
+# Sized to leave a clear gap above the prompt panel (which starts at y=372) -
+# CARD_RATIO makes the height a function of the width, so this is the one
+# number to change if the column gets more room later.
+const PREVIEW_W := 165.0
+const PREVIEW_POS := Vector2(1364.5, 124)
+
+# NOTE on action cards: there is deliberately no reserved zone for them.
+# Physically a played action just gets set down wherever is open in the
+# middle of the table, in view of both players, then moves to discard - not
+# a fixed spot the way piles are. keyteki's wire format agrees there is no
+# fixed spot: cardPiles has no "being played" key (server/game/player.js) -
+# it is a transient location that only shows up as a diff mid-game. So
+# nothing to build here yet; when animation lands, a played action can be
+# spawned directly into that open space rather than into a slot drawn now.
+
 # ---- palette (single place to retheme) ------------------------------------
 # Godot Colors are 0.0-1.0 floats, NOT 0-255 bytes. The optional 4th value is
 # alpha, so Color(0, 0, 0, 0.30) is 30%-opacity black - used for shadows and
@@ -151,6 +169,7 @@ func _ready() -> void:
 	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
 
+	_build_preview_placeholder()
 	_build_prompt(_me)
 	if show_log:
 		_build_log(state)
@@ -512,6 +531,23 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
 
 
 # ---- panels ----------------------------------------------------------------
+
+## Reserved space for a zoomed view of whichever card the player is hovering.
+## No hover detection is wired up yet - this only claims the screen real
+## estate and draws a placeholder so the layout can be judged now rather
+## than guessed at later once hovering is implemented.
+func _build_preview_placeholder() -> void:
+	var h := PREVIEW_W * CARD_RATIO
+	_rect(PREVIEW_POS, Vector2(PREVIEW_W, h), Color(0, 0, 0, 0.20))
+	_rect(PREVIEW_POS, Vector2(PREVIEW_W, 1), C_SLOT_EDGE)
+	_rect(PREVIEW_POS + Vector2(0, h - 1), Vector2(PREVIEW_W, 1), C_SLOT_EDGE)
+	_rect(PREVIEW_POS, Vector2(1, h), C_SLOT_EDGE)
+	_rect(PREVIEW_POS + Vector2(PREVIEW_W - 1, 0), Vector2(1, h), C_SLOT_EDGE)
+
+	var label := _label("card preview", 11, C_DIM, PREVIEW_POS + Vector2(0, h / 2.0 - 8))
+	label.size = Vector2(PREVIEW_W, 16)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
 
 ## Prompt data is real wire content - promptTitle/menuTitle/buttons appear on
 ## whichever player's copy of the state currently has a prompt.

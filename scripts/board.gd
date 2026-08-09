@@ -56,13 +56,20 @@ const VIEW := Vector2(1600, 900)      # must match project.godot's viewport
 const BAND_H := 104.0                 # height of each player's dark band
 const PLAY_LEFT := 40.0               # rows are centred between these two, not
 const PLAY_RIGHT := 1290.0            # in the whole window - the prompt panel
-                                      # occupies the space to the right
+									  # occupies the space to the right
 const DIVIDER_Y := 450.0              # the mat's centre seam
 
 ## Mirror of ROW_MY_HAND: hangs off the top edge, over the opponent's band.
 const ROW_OPP_HAND := 56.0
-const ROW_OPP_BOARD := 320.0
-const ROW_MY_BOARD := 578.0
+# Creatures always sit NEAREST the centre divider, so the two battlelines face
+# each other across it, with artifacts behind their owner's line. That is how
+# the cards sit on a physical table and what keyteki's own client does.
+# Spacing leaves headroom for a ready creature carrying upgrades, which grows
+# its group past the normal row height.
+const ROW_OPP_ARTIFACT := 198.0
+const ROW_OPP_CREATURE := 372.0
+const ROW_MY_CREATURE := 528.0
+const ROW_MY_ARTIFACT := 700.0
 ## Deliberately below the frame: the hand hangs off the bottom edge, the way
 ## Arena/Slay the Spire/Balatro hold it, so it stays out of the play area.
 const ROW_MY_HAND := 844.0
@@ -84,6 +91,11 @@ const CARD_RATIO := 420.0 / 300.0
 const FAN_RADIUS := 1500.0            # distance to the (off-screen) pivot
 const FAN_DEG_PER_CARD := 3.0         # arc each extra card adds
 const FAN_DEG_MAX := 20.0             # ceiling, so 12 cards do not wrap around
+
+# Upgrades tuck UNDER their creature and stick out past its top edge. The web
+# client shows only a ~15px sliver; on a physical table you slide them out far
+# enough to actually read, which is the look being copied here.
+const UPGRADE_PEEK := 24.0
 
 # ---- palette (single place to retheme) ------------------------------------
 # Godot Colors are 0.0-1.0 floats, NOT 0-255 bytes. The optional 4th value is
@@ -134,8 +146,8 @@ func _ready() -> void:
 	_build_band(_opp, 0.0)
 	_build_band(_me, VIEW.y - BAND_H)
 
-	_build_creature_row(_opp, ROW_OPP_BOARD)
-	_build_creature_row(_me, ROW_MY_BOARD)
+	_build_play_rows(_opp, ROW_OPP_CREATURE, ROW_OPP_ARTIFACT)
+	_build_play_rows(_me, ROW_MY_CREATURE, ROW_MY_ARTIFACT)
 	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
 
@@ -403,26 +415,102 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 		_card(id, pos, w, false, rad_to_deg(angle) * dir, _sleeve(player))
 
 
-func _build_creature_row(player: Dictionary, y: float) -> void:
+## Splits one player's cards in play into the two rows KeyForge actually uses.
+##
+## `cardsInPlay` arrives as a single flat array, but creatures and artifacts do
+## NOT share a row: creatures form the battleline nearest the centre, artifacts
+## sit behind it, closer to their owner. Each card carries a `type` field, which
+## is the only thing distinguishing them. keyteki's own client groups the same
+## way - see client/Components/GameBoard/PlayerBoard.jsx.
+func _build_play_rows(player: Dictionary, creature_y: float, artifact_y: float) -> void:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("cardsInPlay", [])
+	var creatures: Array = []
+	var artifacts: Array = []
+	for card_data: Dictionary in cards:
+		if str(card_data.get("type", "")) == "creature":
+			creatures.append(card_data)
+		else:
+			# Artifacts, plus anything unusual manual mode may leave in play.
+			# keyteki gives those oddities a third row; there is no vertical
+			# room for one here, so they share the artifact row rather than
+			# being silently dropped.
+			artifacts.append(card_data)
+	# The battleline is centred; artifacts are left-aligned so the two rows do
+	# not compete for the eye, and so a long artifact row grows away from the
+	# hand rather than toward it.
+	_build_play_row(creatures, creature_y, true)
+	_build_play_row(artifacts, artifact_y, false)
+
+
+## One row of cards in play. `centred` false means left-aligned from PLAY_LEFT.
+func _build_play_row(cards: Array, y: float, centred: bool) -> void:
 	if cards.is_empty():
 		return
 	# A sideways (exhausted) card eats its own height in horizontal space.
-	# So widths are measured first, then the row is centred - you cannot centre
+	# So widths are measured first, then the row is placed - you cannot centre
 	# correctly until you know the true total.
 	var widths: Array[float] = []
 	for card_data: Dictionary in cards:
 		widths.append(CARD_W_BOARD * CARD_RATIO if card_data.get("exhausted", false) else CARD_W_BOARD)
-	var total: float = (cards.size() - 1) * CARD_GAP
+	var cards_width: float = 0.0
 	for w: float in widths:
-		total += w
-	var x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0 - total / 2.0
+		cards_width += w
+
+	# Boards can get big - nine or more artifacts is rare but legal, and a wide
+	# battleline is routine. Rather than shrinking the cards (which makes them
+	# unreadable), close up the gap and let them overlap, exactly as a real
+	# player fans a crowded row. Solving for the gap that makes the row exactly
+	# fit yields a negative number once the cards alone overflow, which IS the
+	# overlap - so one formula covers both cases.
+	var available: float = PLAY_RIGHT - PLAY_LEFT
+	var gap: float = CARD_GAP
+	if cards.size() > 1 and cards_width + (cards.size() - 1) * CARD_GAP > available:
+		gap = (available - cards_width) / float(cards.size() - 1)
+
+	var total: float = cards_width + (cards.size() - 1) * gap
+	var x: float = (PLAY_LEFT + PLAY_RIGHT) / 2.0 - total / 2.0 if centred else PLAY_LEFT
 	for i in cards.size():
 		# Cards are positioned by their CENTRE, so advance half a width, place,
 		# then advance the other half plus the gap.
 		x += widths[i] / 2.0
-		_card(cards[i].get("id"), Vector2(x, y), CARD_W_BOARD, cards[i].get("exhausted", false))
-		x += widths[i] / 2.0 + CARD_GAP
+		_card_with_upgrades(cards[i], Vector2(x, y))
+		x += widths[i] / 2.0 + gap
+
+
+## A card in play, plus any upgrades attached to it.
+##
+## An upgrade is physically slid UNDER its creature and pulled out past the
+## creature's top edge far enough to read. Two consequences:
+##
+##  - they are drawn first, so they sit behind the creature;
+##  - the offset is applied in the CARD'S OWN rotated frame, not in screen
+##    space. Because the upgrade is under the card, it turns with it, so an
+##    exhausted (sideways) creature has its upgrades sticking out sideways on
+##    screen too. Offsetting in screen space instead makes them slide off the
+##    wrong edge the moment a creature exhausts.
+##
+## The stack is centred on `pos`, so adding upgrades grows the group evenly
+## rather than shunting the creature off its row.
+func _card_with_upgrades(card_data: Dictionary, pos: Vector2) -> void:
+	var upgrades: Array = card_data.get("upgrades", []) if card_data.get("upgrades") is Array else []
+	var exhausted: bool = card_data.get("exhausted", false)
+	if upgrades.is_empty():
+		_card(card_data.get("id"), pos, CARD_W_BOARD, exhausted)
+		return
+
+	# "Up" as the card sees it: straight up when ready, rotated a quarter turn
+	# along with the card when exhausted.
+	var card_up := Vector2.UP.rotated(deg_to_rad(90.0 if exhausted else 0.0))
+	# Shift the creature back down its own axis by half the stack, so the whole
+	# group stays centred on the row.
+	var base := pos - card_up * (upgrades.size() * UPGRADE_PEEK / 2.0)
+
+	for i in upgrades.size():
+		# i = 0 is furthest back, so it sticks out the most.
+		_card(upgrades[i].get("id"), base + card_up * ((upgrades.size() - i) * UPGRADE_PEEK),
+				CARD_W_BOARD, exhausted)
+
+	_card(card_data.get("id"), base, CARD_W_BOARD, exhausted)
 
 
 # ---- panels ----------------------------------------------------------------

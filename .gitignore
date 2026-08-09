@@ -1,2 +1,14 @@
 # Godot 4+ specific ignores
 .godot/
+
+# Node dependencies for the bridge
+bridge/node_modules/
+
+# Personal project notes, planning docs and generated test fixtures.
+# Contains private context - never publish.
+godot-client-notes/
+
+# KeyForge card art is Ghost Galaxy/FFG property. Loaded at runtime from a
+# local keyteki checkout instead of being committed - keyteki does the same
+# (it ships no card images in git; they arrive via `npm run fetchdata`).
+assets/cards/

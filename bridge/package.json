@@ -1,0 +1,14 @@
+{
+    "name": "keyforge-godot-bridge",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Translates keyteki's Socket.IO protocol into plain WebSocket + JSON for the Godot client",
+    "main": "bridge.js",
+    "scripts": {
+        "start": "node bridge.js"
+    },
+    "dependencies": {
+        "socket.io-client": "^4.8.3",
+        "ws": "^8.20.1"
+    }
+}

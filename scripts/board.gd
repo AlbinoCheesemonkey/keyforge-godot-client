@@ -39,7 +39,8 @@ const PLAY_LEFT := 40.0
 const PLAY_RIGHT := 1290.0
 const DIVIDER_Y := 450.0
 
-const ROW_OPP_HAND := 92.0
+## Mirror of ROW_MY_HAND: hangs off the top edge, over the opponent's band.
+const ROW_OPP_HAND := 56.0
 const ROW_OPP_BOARD := 320.0
 const ROW_MY_BOARD := 578.0
 ## Deliberately below the frame: the hand hangs off the bottom edge, the way
@@ -48,7 +49,7 @@ const ROW_MY_HAND := 844.0
 
 const CARD_W_BOARD := 108.0
 const CARD_W_HAND := 134.0
-const CARD_W_OPP_HAND := 80.0
+const CARD_W_OPP_HAND := 104.0
 const CARD_W_PILE := 56.0
 const CARD_GAP := 12.0
 const CARD_RATIO := 420.0 / 300.0
@@ -87,16 +88,15 @@ func _ready() -> void:
 		return
 	_identify_players(state)
 
-	# Draw order matters: the opponent's hand tucks *behind* their band, and
-	# our own hand sits *in front* of ours, so both read as held cards rather
-	# than cards lying on the table.
+	# Both hands hang off their own edge of the frame and sit in front of the
+	# bands, mirroring each other - held cards, not cards on the table.
 	_build_mat()
-	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_band(_opp, 0.0)
 	_build_band(_me, VIEW.y - BAND_H)
 
 	_build_creature_row(_opp, ROW_OPP_BOARD)
 	_build_creature_row(_me, ROW_MY_BOARD)
+	_build_hand_row(_opp, ROW_OPP_HAND, false)
 	_build_hand_row(_me, ROW_MY_HAND, true)
 
 	_build_prompt(_me)
@@ -251,12 +251,13 @@ func _build_pile_slots(player: Dictionary, top: float) -> void:
 		_rect(Vector2(cx - CARD_W_PILE / 2.0 - 3, mid - pile_h / 2.0 - 3), Vector2(CARD_W_PILE + 6, 1), C_SLOT_EDGE)
 
 		var count: int = slot["count"]
+		var back: String = _sleeve(player)
 		if count > 0:
 			if slot["stack"]:
 				for i in range(mini(3, count)):
-					_card(null, Vector2(cx + i * 2 - 2, mid + i * 2 - 2), CARD_W_PILE)
+					_card(null, Vector2(cx + i * 2 - 2, mid + i * 2 - 2), CARD_W_PILE, false, 0.0, back)
 			else:
-				_card(slot["top_id"], Vector2(cx, mid), CARD_W_PILE)
+				_card(slot["top_id"], Vector2(cx, mid), CARD_W_PILE, false, 0.0, back)
 
 		var text: String = slot["label"] if count <= 1 else "%s %d" % [slot["label"], count]
 		var label := _label(text, 10, C_DIM, Vector2(cx - 45, mid + pile_h / 2.0 + 6))
@@ -286,7 +287,7 @@ func _build_hand_row(player: Dictionary, y: float, face_up: bool) -> void:
 		var angle: float = deg_to_rad(lerpf(-spread / 2.0, spread / 2.0, t))
 		var pos := pivot + Vector2(sin(angle), -cos(angle) * dir) * FAN_RADIUS
 		var id: Variant = cards[i].get("id") if face_up else null
-		_card(id, pos, w, false, rad_to_deg(angle) * dir)
+		_card(id, pos, w, false, rad_to_deg(angle) * dir, _sleeve(player))
 
 
 func _build_creature_row(player: Dictionary, y: float) -> void:
@@ -381,14 +382,15 @@ func _flatten_message(parts: Variant) -> String:
 # ---- helpers ---------------------------------------------------------------
 
 ## card_id == null means face-down. `rot_deg` tilts the card (used by the hand
-## fan); exhausted cards ignore it and lie flat sideways.
+## fan); exhausted cards ignore it and lie flat sideways. `back` picks which
+## sleeve colour a face-down card wears.
 func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false,
-		rot_deg: float = 0.0) -> Node2D:
+		rot_deg: float = 0.0, back: String = "blue") -> Node2D:
 	var card := CardScene.instantiate()
 	if card_id is String:
 		card.set_card(card_id)
 	else:
-		card.set_facedown()
+		card.set_facedown(back)
 	card.set_display_width(width)
 	card.set_exhausted(exhausted)
 	if not exhausted:
@@ -416,6 +418,12 @@ func _stat_icon(icon_name: String, value: String, x: float, mid: float, color: C
 		_sprite(tex, Vector2(x + size / 2.0, mid), size)
 	_label(value, 18, color, Vector2(x + size + 4, mid - 13))
 	return x + size + 4 + 14.0 * value.length() + 10.0
+
+
+## Each side sleeves their deck differently, so a face-down card always says
+## whose it is without needing a label.
+func _sleeve(player: Dictionary) -> String:
+	return "blue" if player == _me else "red"
 
 
 func _icon(icon_name: String) -> Texture2D:

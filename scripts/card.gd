@@ -10,8 +10,8 @@ extends Sprite2D
 ## `npm run fetchdata`).
 @export var card_art_dir: String = "/home/mikey/dev/keyforge/keyteki/public/img/cards/"
 
-## Cardback image, generated from black KeyForge sleeve art.
-@export var cardback_path: String = "/home/mikey/dev/keyforge/local-assets/cardback_black.png"
+## Folder holding cardback_<variant>.png, generated from KeyForge sleeve art.
+@export var cardback_dir: String = "/home/mikey/dev/keyforge/local-assets/"
 
 ## Physical cards have rounded corners; the scanned faces are square-cut, so
 ## the corners get masked out on load to stop them reading as flat rectangles.
@@ -30,9 +30,14 @@ func set_card(card_id: String) -> void:
 	texture = tex
 
 
-## Shows the card back.
-func set_facedown() -> void:
-	texture = _load_texture(cardback_path)
+## Shows a card back. Each player gets their own sleeve colour so it is
+## obvious at a glance whose face-down cards you are looking at.
+func set_facedown(variant: String = "blue") -> void:
+	var tex := _load_texture(cardback_dir.path_join("cardback_%s.png" % variant))
+	if tex == null:
+		push_warning("Card: no cardback '%s' in %s" % [variant, cardback_dir])
+		return
+	texture = tex
 
 
 ## Exhausted cards lie sideways, the same convention the web client uses.

@@ -18,13 +18,35 @@
  *   Bridge -> Godot:  { "source": "lobby" | "game", "event": "<name>", "args": [...] }
  *   Bridge -> Godot:  { "source": "bridge", "event": "connected" | "disconnected" | "error", "args": [...] }
  *
- * The bridge does not interpret keyteki event names or payloads (other than
- * watching for the "handoff" event, which it must act on itself). Everything
- * else is forwarded opaquely in both directions.
+ * The bridge does not interpret keyteki event names or payloads, with two
+ * exceptions it must act on itself: "handoff" (opens the game-node
+ * connection) and "gamestate" (see below). Everything else is forwarded
+ * opaquely in both directions.
+ *
+ * Why "gamestate" is special: the game-node only sends a *complete* game
+ * state once per connection - every send after that is a jsondiffpatch diff
+ * against the previous state (see `sendGameState` in keyteki's
+ * server/gamenode/gameserver.js). Godot has no jsondiffpatch-compatible
+ * differ, so instead of forwarding those diffs opaquely, the bridge applies
+ * them itself (using the same jsondiffpatch package and objectHash config
+ * keyteki's own server and client use) and forwards Godot an always-complete
+ * plain object on every update. This keeps Godot's side simple and correct
+ * by construction, rather than porting a differ into GDScript.
  */
 
 const { WebSocketServer } = require('ws');
 const { io } = require('socket.io-client');
+const jsondiffpatch = require('jsondiffpatch');
+
+// Same objectHash as keyteki's server (gameserver.js) and client
+// (socket-middleware.js) use - required so array-diffing matches cards up by
+// uuid/name/id instead of by array index, which would break as soon as a
+// card moved between piles.
+const gameStatePatcher = jsondiffpatch.create({
+    objectHash: (obj, index) => {
+        return obj.uuid || obj.name || obj.id || obj._id || '$$index:' + index;
+    }
+});
 
 const BRIDGE_PORT = process.env.BRIDGE_PORT ? Number(process.env.BRIDGE_PORT) : 9700;
 const LOBBY_URL = process.env.LOBBY_URL || 'http://localhost:4000';
@@ -47,6 +69,11 @@ class BridgeSession {
         this.godotSocket = godotSocket;
         this.lobbySocket = null;
         this.gameSocket = null;
+        // The accumulated, always-complete game state for the current
+        // game-node connection. Reset on every handoff (a new match) and on
+        // "cleargamestate" (the match ending). See the file-level comment on
+        // why this exists.
+        this.gameRootState = null;
 
         godotSocket.on('message', (raw) => this.onGodotMessage(raw));
         godotSocket.on('close', () => this.onGodotClose());
@@ -132,6 +159,7 @@ class BridgeSession {
             this.gameSocket.disconnect();
             this.gameSocket = null;
         }
+        this.gameRootState = null;
 
         const standardPorts = [80, 443];
         const lobbyHostname = LOBBY_URL.replace(/^https?:\/\//, '').replace(/:\d+$/, '');
@@ -161,6 +189,13 @@ class BridgeSession {
         });
 
         this.gameSocket.onAny((event, ...args) => {
+            if (event === 'gamestate') {
+                this.handleGameState(args[0]);
+                return;
+            }
+            if (event === 'cleargamestate') {
+                this.gameRootState = null;
+            }
             this.sendToGodot('game', event, args);
         });
 
@@ -176,6 +211,24 @@ class BridgeSession {
                 this.lobbySocket.emit('connectfailed');
             }
         });
+    }
+
+    // ---- gamestate diff -> always-complete state -----------------------------
+
+    handleGameState(payload) {
+        if (this.gameRootState) {
+            // patch() mutates its first argument in place, so clone before
+            // patching rather than mutating the previous state we already
+            // sent to Godot.
+            this.gameRootState = gameStatePatcher.patch(jsondiffpatch.clone(this.gameRootState), payload);
+        } else {
+            // First gamestate on this connection is already complete (mirrors
+            // sendGameState in gameserver.js: it only diffs when it has a
+            // previous copy for that player).
+            this.gameRootState = payload;
+        }
+
+        this.sendToGodot('game', 'gamestate', [this.gameRootState]);
     }
 
     // ---- keyteki -> Godot ----------------------------------------------------

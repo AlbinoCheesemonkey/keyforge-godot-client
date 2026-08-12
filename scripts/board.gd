@@ -46,6 +46,12 @@ const CardScene := preload("res://scenes/Card.tscn")
 ## Kept as an opt-in fallback for when something is genuinely ambiguous.
 @export var show_log: bool = false
 
+## Whose point of view the board is drawn from - that player's side goes on
+## the bottom of the screen. Set by whatever is driving the board (see
+## LiveGame.gd); left empty for saved fixtures, which identify their own
+## perspective player instead. See _identify_players for the full rule.
+var perspective_username: String = ""
+
 ## DEMO ONLY - not driven by any fixture. Set to a card id (e.g. "urchin") to
 ## preview how a played action card should look: large, centred on the table,
 ## in view of both players, before it moves to discard. There is no real data
@@ -197,6 +203,10 @@ var _me: Dictionary = {}
 var _opp: Dictionary = {}
 var _icons: Dictionary[String, Texture2D] = {}
 
+func _clear() -> void:
+	for child in get_children():
+		child.queue_free()
+
 
 # _ready() is a Godot lifecycle callback: it fires once, automatically, after
 # this node and all its children have entered the scene tree. It is the normal
@@ -214,6 +224,11 @@ func _ready() -> void:
 	# Bail out quietly if loading failed - _load_fixture already reported why.
 	if state.is_empty():
 		return
+
+	render(state)
+
+func render(state: Dictionary) -> void:
+	_clear()
 	_identify_players(state)
 
 	# DRAW ORDER IS CHILD ORDER. Godot draws children in the order they were
@@ -263,7 +278,6 @@ func _ready() -> void:
 
 	_maybe_screenshot()
 
-
 # ---- data ------------------------------------------------------------------
 
 func _load_fixture() -> Dictionary:
@@ -287,16 +301,50 @@ func _load_fixture() -> Dictionary:
 	return parsed
 
 
+## Works out whose side goes on the bottom of the screen.
+##
+## Three rules, tried in order - the first two match what the stock client
+## does (GameBoard.jsx:135), the middle one keeps fixtures working:
+##
+## 1. **By username.** If perspective_username names someone in the game, it
+##    is them. This is the only rule that works when SPECTATING: a spectator
+##    is not a player, so the state they receive personalizes against them
+##    and hides BOTH players' private piles - meaning rule 2 finds nobody.
+## 2. **By deck pile.** The serializer only includes a "deck" pile for the
+##    player a state was built for, so that asymmetry identifies them. This
+##    is what the saved fixtures rely on (they carry no username hint), and
+##    it is still correct for a real player's own live state.
+## 3. **First player.** A spectator with no perspective set has no basis to
+##    prefer either seat, so take the first, exactly as the stock client
+##    falls back to `Object.values(players)[0]`.
 func _identify_players(state: Dictionary) -> void:
-	# The serializer only includes a "deck" pile for the player this copy of
-	# the state was built for - that asymmetry is the reliable marker.
-	# Typing the loop variable (`player: Dictionary`) means `player.get(...)`
-	# autocompletes and type-checks inside the loop body.
-	for player: Dictionary in state["players"].values():
-		if (player.get("cardPiles", {}) as Dictionary).has("deck"):
-			_me = player
-		else:
+	var players: Dictionary = state.get("players", {})
+	# Reset both, since render() is now called repeatedly rather than once -
+	# stale values from a previous state must not survive into this one.
+	_me = {}
+	_opp = {}
+	if players.is_empty():
+		return
+
+	if not perspective_username.is_empty() and players.has(perspective_username):
+		_me = players[perspective_username]
+	else:
+		# Typing the loop variable (`player: Dictionary`) means
+		# `player.get(...)` autocompletes and type-checks inside the loop.
+		for player: Dictionary in players.values():
+			if (player.get("cardPiles", {}) as Dictionary).has("deck"):
+				_me = player
+				break
+		if _me.is_empty():
+			_me = players.values()[0]
+
+	# Whoever is left is the opponent. Compared by name rather than by
+	# object, so it stays obvious what is being tested.
+	var me_name := str(_me.get("name", ""))
+	for player: Dictionary in players.values():
+		if str(player.get("name", "")) != me_name:
 			_opp = player
+			break
 
 
 # ---- mat -------------------------------------------------------------------
@@ -769,11 +817,25 @@ func _build_prompt(player: Dictionary) -> void:
 
 
 ## Opt-in fallback only - see show_log.
+##
+## Lives on the LEFT, deliberately. It was previously at x=1318, which is
+## inside the right-hand UI column (RIGHT_COL_LEFT = 1300) and so sat
+## directly on top of the card preview - invisible until show_log was turned
+## on for the first live game, which is exactly when it showed up.
+##
+## Honest caveat: at 1600x900 there is no genuinely empty space on the left
+## either. The artifact rows are left-aligned from PLAY_LEFT, so a long
+## artifact row WILL pass behind this panel. It is therefore drawn
+## translucent and kept narrow, and it is opt-in anyway. A real fix means
+## either narrowing the play area when the log is on, or making the log an
+## overlay that can be toggled at runtime - a layout decision, deferred.
 func _build_log(state: Dictionary) -> void:
 	var messages: Array = state.get("messages", [])
-	var pos := Vector2(1318, 120)
-	var size := Vector2(258, 230)
-	_rect(pos, size, C_PANEL)
+	var size := Vector2(240, 230)
+	# Vertically centred on the mat's seam so it sits between the two
+	# battlelines rather than covering either player's cards in play.
+	var pos := Vector2(16, DIVIDER_Y - size.y / 2.0)
+	_rect(pos, size, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.82))
 	var y: float = pos.y + 8
 	# slice() takes the tail of the array; maxi() clamps at 0 so a short log
 	# does not produce a negative start index.
@@ -786,21 +848,44 @@ func _build_log(state: Dictionary) -> void:
 
 ## keyteki log entries are arrays mixing plain strings, numbers and objects
 ## carrying a name/label - flatten them into something printable.
+##
+## Crucially the structure NESTS: `formatArray` (server/game/gamechat.js:156)
+## wraps a sub-message as `{message: [...]}`, whose value is another fragment
+## array of exactly the same shape. Without recursing into that, those
+## fragments fall through to `str(...)` and dump a raw Godot dictionary into
+## the log - which is exactly what a live game showed, since every fixture
+## built so far had only flat messages.
 func _flatten_message(parts: Variant) -> String:
 	# Defensive on both ends: the field is usually an Array but not always.
 	if parts is String:
 		return parts
+	if parts is Dictionary:
+		# A lone fragment rather than a list of them - unwrap it the same way
+		# the loop below would.
+		return _flatten_fragment(parts as Dictionary)
 	if not (parts is Array):
 		return str(parts)
 	var out := ""
 	for part: Variant in parts:
 		if part is Dictionary:
-			var d := part as Dictionary
-			# Card/player references carry a "name"; links carry a "label".
-			out += str(d.get("name", d.get("label", "")))
+			out += _flatten_fragment(part as Dictionary)
 		else:
 			out += str(part)
 	return out
+
+
+## One fragment of a log message. Order matters: a nested {message: [...]}
+## must be recursed into BEFORE falling back to name/label, since a wrapper
+## carries no name of its own.
+func _flatten_fragment(d: Dictionary) -> String:
+	if d.has("message"):
+		return _flatten_message(d["message"])
+	# Card/player references carry a "name"; links carry a "label".
+	if d.has("name"):
+		return str(d["name"])
+	if d.has("label"):
+		return str(d["label"])
+	return ""
 
 
 # ---- helpers ---------------------------------------------------------------

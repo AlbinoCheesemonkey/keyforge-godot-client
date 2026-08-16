@@ -561,11 +561,22 @@ func _reset_server() -> void:
 	print("[LiveGame] restarting keyteki lobby+node to clear stale games...")
 	var out: Array = []
 	OS.execute("docker", ["compose", "-f", compose_file, "restart", "lobby", "node"], out, true)
-	# Poll the lobby rather than sleeping a fixed time: the containers come
-	# back at quite different speeds depending on how warm the machine is.
-	for _i in 40:
+	# Poll with a real HTTP request, not a port check. The lobby ACCEPTS TCP
+	# connections well before express is ready to serve, so a port check
+	# returns true too early and the first API call comes back as status 0 -
+	# which looks like a broken client rather than a server still booting.
+	for _i in 60:
 		await get_tree().create_timer(0.5).timeout
-		if await _port_is_open(4000):
+		if await _lobby_is_serving():
 			print("[LiveGame] keyteki is back")
 			return
 	push_error("[LiveGame] keyteki did not come back after restart")
+
+
+## True once the lobby actually answers an HTTP request, whatever the status -
+## any real response means express is up and routing.
+func _lobby_is_serving() -> bool:
+	if _http_request.request(LOBBY_HTTP_URL) != OK:
+		return false
+	var result: Array = await _http_request.request_completed
+	return int(result[1]) > 0

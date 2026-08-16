@@ -68,11 +68,11 @@ position = Vector2(1310, 776)
 
 [node name="ZoomPanel" type="Marker2D" parent="Layout" unique_id=192347085]
 unique_name_in_owner = true
-position = Vector2(1288, 120)
+position = Vector2(48, 235)
 
 [node name="LogPanel" type="Marker2D" parent="Layout" unique_id=1218429264]
 unique_name_in_owner = true
-position = Vector2(48, 450)
+position = Vector2(1158, 335)
 
 [node name="PilePopup" type="Marker2D" parent="Layout" unique_id=1705812]
 unique_name_in_owner = true

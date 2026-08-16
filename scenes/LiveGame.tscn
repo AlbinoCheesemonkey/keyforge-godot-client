@@ -10,3 +10,4 @@ spectate = false
 [node name="LoginRequest" type="HTTPRequest" parent="."]
 
 [node name="Board" parent="." instance=ExtResource("2")]
+fixture_path = ""

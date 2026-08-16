@@ -175,6 +175,18 @@ signal right_clicked(uuid: String)
 signal hover_started(card_id: String)
 signal hover_ended()
 
+# Hand hover: the card lifts and grows slightly while the pointer is over it,
+# the way you pull a card part-way out of a fan to look at it.
+const HOVER_LIFT := 28.0    # pixels up (negative y - Godot's y grows DOWNWARD)
+const HOVER_SCALE := 1.12   # 12% bigger
+const HOVER_TIME := 0.12    # seconds, short enough to feel like a response
+
+## Draw layer for a card being dragged: above its neighbours AND above a merely
+## hovered one, so the card under the pointer is always the visible one. Still
+## far below board.gd's OVERLAY_Z, so a dragged card cannot cover the log or
+## the prompt panel.
+const DRAG_Z := 2
+
 ## Set alongside card_uuid so hover_started can say what to zoom. Left empty
 ## for facedown cards, which must not reveal themselves on hover.
 var card_id: String = ""
@@ -204,6 +216,7 @@ func _ready() -> void:
 	# texture size here (not texture size * scale) is correct, not a bug.
 	rect.size = texture.get_size()
 	shape.shape = rect
+	_hit_shape = shape
 	area.add_child(shape)
 	add_child(area)
 	area.input_event.connect(_on_area_input_event)
@@ -754,3 +767,127 @@ func play_effect(anim: StringName) -> void:
 	# carry on from wherever an interrupted run had got to.
 	player.stop()
 	player.play(anim)
+
+
+## Lifts and enlarges this card while the pointer is over it.
+##
+## Base position and scale belong to board.gd, which recomputes them on every
+## render - so they are captured when a hover starts and restored verbatim on
+## exit. Offsetting from a REMEMBERED base, rather than nudging the current
+## values, is what stops repeated hovers from creeping the card up the screen.
+var _hover_base_pos: Vector2
+var _hover_base_scale: Vector2
+var _hover_captured := false
+var _hover_tween: Tween
+
+func set_hovered(on: bool) -> void:
+	if on and not _hover_captured:
+		_hover_base_pos = position
+		_hover_base_scale = scale
+		_hover_captured = true
+	if not _hover_captured:
+		return
+
+	# Kill the previous tween first, or sweeping quickly across the hand leaves
+	# several tweens all writing position every frame and the card judders.
+	if _hover_tween and _hover_tween.is_valid():
+		_hover_tween.kill()
+
+	var target_pos := _hover_base_pos
+	var target_scale := _hover_base_scale
+	# Draw above the neighbouring cards while lifted, and drop straight back
+	# afterwards. z_index beats sibling order without disturbing it, so there
+	# is no bookkeeping to get out of step - and the overlay layers sit far
+	# higher still (board.gd's OVERLAY_Z), so a lifted card cannot cover the
+	# log or the prompt.
+	z_index = 1 if on else 0
+	if on:
+		# The lift is along the card's OWN up, not the screen's, so a card
+		# tilted by the fan lifts along its own axis and stays in the arc
+		# instead of sliding sideways out of it.
+		target_pos += Vector2(0, -HOVER_LIFT).rotated(rotation)
+		target_scale *= HOVER_SCALE
+
+	_hover_tween = create_tween().set_parallel(true)
+	_hover_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	_hover_tween.tween_property(self, "position", target_pos, HOVER_TIME)
+	_hover_tween.tween_property(self, "scale", target_scale, HOVER_TIME)
+
+	if not on:
+		# Forget the base once settled, so the NEXT hover re-reads it - the
+		# card may legitimately have moved in the meantime.
+		_hover_captured = false
+
+
+## Drops any hover offset immediately, without animating, and forgets the base.
+##
+## Called by board.gd when a card is REUSED across a render. A pooled card that
+## was mid-hover would otherwise have its lifted position captured as the new
+## base by the movement tween, and the lift would become permanent.
+func clear_hover() -> void:
+	if _hover_tween and _hover_tween.is_valid():
+		_hover_tween.kill()
+	if _hover_captured:
+		position = _hover_base_pos
+		scale = _hover_base_scale
+		_hover_captured = false
+
+
+## Raises this card while it is being dragged, and puts it back on drop.
+##
+## Also ABANDONS any hover in progress - not just visually. A hover tween and a
+## drag both write `position` every frame, so leaving the tween running means
+## the two fight over the card and it judders under the pointer. Forgetting the
+## captured base as well is what stops the next hover animating from a stale
+## position recorded before the drag moved the card.
+func set_dragging(on: bool) -> void:
+	if on:
+		if _hover_tween and _hover_tween.is_valid():
+			_hover_tween.kill()
+		_hover_captured = false
+	z_index = DRAG_Z if on else 0
+
+
+## The collision rectangle, kept so the hit area can be narrowed later - see
+## set_hit_slice. Null on cards built with interactive = false, which have no
+## hit area at all.
+var _hit_shape: CollisionShape2D = null
+
+
+## Restricts this card's clickable/hoverable area to the leftmost `local_width`
+## of its face, measured in the card's own texture space.
+##
+## Why this exists: cards in a hand OVERLAP, and a full-face hit area extends
+## underneath the card drawn on top of it. Pointing at the visible sliver of
+## one card could therefore hover the card beneath, which is the "funny" part
+## of hover in a fan. Each card is given only the strip that is actually
+## visible - from its left edge to wherever its right-hand neighbour starts -
+## so what you point at is what responds.
+##
+## Left, specifically, because the fan is built left to right and later cards
+## draw on top: a card is occluded on its RIGHT by its successor. The last card
+## in the fan has no successor and keeps its whole face.
+func set_hit_slice(local_width: float) -> void:
+	if _hit_shape == null or texture == null:
+		return
+	var full := texture.get_size()
+	var rect := _hit_shape.shape as RectangleShape2D
+	if rect == null:
+		return
+	# A non-positive or oversized slice means "no occlusion" - restore the
+	# whole face rather than clamping to something arbitrary.
+	if local_width <= 0.0 or local_width >= full.x:
+		rect.size = full
+		_hit_shape.position = Vector2.ZERO
+		return
+	rect.size = Vector2(local_width, full.y)
+	# The shape is centred on its own position, and the card's origin is its
+	# centre - so the strip's centre sits half a slice in from the left edge.
+	_hit_shape.position = Vector2(-full.x / 2.0 + local_width / 2.0, 0.0)
+
+
+## Back to the full face. Pooled cards outlive a render, so a card sliced while
+## it was in the hand would keep that narrow hit area after being played -
+## the same stale-state trap as in_hand and the hover wiring.
+func reset_hit_area() -> void:
+	set_hit_slice(0.0)

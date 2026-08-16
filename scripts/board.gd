@@ -227,7 +227,8 @@ const RIGHT_COL_W := 256.0
 # recomputing the height per render means the panel can never be too short,
 # whatever a prompt throws at it. Hence these are functions, not consts.
 const PROMPT_HEADER_H := 30.0     # title bar
-const PROMPT_TEXT_H := 60.0       # wrapped menuTitle
+const PROMPT_TEXT_H := 60.0       # MINIMUM room for the wrapped menuTitle
+const PROMPT_TEXT_SIZE := 13      # font size it is drawn at, and measured at
 const PROMPT_BTN_H := 30.0
 const PROMPT_BTN_GAP := 6.0
 const PROMPT_PAD := 14.0
@@ -265,6 +266,11 @@ const CONTROL_LOOKUP_H := 62.0
 # per side, prominent enough that it read as "the actual target size," with
 # the real card sitting small inside it.
 const ACTION_RESOLVE_W := 280.0
+
+## Draw layer for the floating overlays (zoom, log, piles, menus, the resolving
+## action card). Well above the board's own content so nothing on the table can
+## cover them - a hovered hand card sits at z_index 1.
+const OVERLAY_Z := 100
 
 # NOTE on action cards: there is deliberately no reserved zone for them.
 # Physically a played action just gets set down wherever is open in the
@@ -326,6 +332,18 @@ var _hand_slots: Array = []
 ## by clicks rather than gamestates, so they must survive a re-render.
 var _pile_layer: Node2D = null
 var _menu_layer: Node2D = null
+var _action_layer: Node2D = null
+var _drop_layer: Node2D = null
+
+## Where my creature row laid out this render: y, card width, and the x of the
+## leftmost and rightmost creatures. Empty row leaves left/right at INF/-INF.
+var _my_line: Dictionary = {}
+
+## The flank answer a drag has already decided. keyteki asks "Left or Right?"
+## after a creature is played (PutIntoPlayAction.js:116); dropping the card on
+## a side of the battleline has answered that question already, so the prompt
+## is filled in rather than shown.
+var _pending_flank: String = ""
 
 ## Every card currently on the board, by uuid, so a right-click can find the
 ## card's own data (its `menu` array) without re-walking the whole state.
@@ -411,7 +429,8 @@ func _clear() -> void:
 		# driven by the pointer/keyboard rather than by gamestates, and both
 		# are rebuilt explicitly where that matters.
 		if child == _zoom_layer or child == _log_layer \
-				or child == _pile_layer or child == _menu_layer:
+				or child == _pile_layer or child == _menu_layer \
+				or child == _action_layer or child == _drop_layer:
 			continue
 		# Pooled cards outlive a re-render too - that is the whole point of
 		# the pool. _sweep_unclaimed_cards() frees the ones that really have
@@ -527,6 +546,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	# never work. Asking the physics space what is under the cursor is the same
 	# technique my_hand.gd uses to decide what it may drag.
 	if event is InputEventMouseButton and event.pressed:
+		# Any click means you are done reading it and want to get on with the
+		# game - so the card stays up long enough to read, but never holds up
+		# somebody who has already read it.
+		hide_resolving_action()
 		if _zoom_layer != null:
 			var on_card: bool = _card_under_mouse() != null
 			var is_right: bool = event.button_index == MOUSE_BUTTON_RIGHT
@@ -569,6 +592,14 @@ func _ready() -> void:
 	var env_fixture_b := OS.get_environment("BOARD_FIXTURE_B")
 	if not env_fixture_b.is_empty():
 		fixture_b_path = env_fixture_b
+
+	# An EMPTY fixture_path means "no fixture" rather than "file missing". That
+	# is the live-game case: LiveGame.tscn clears it so the board shows a bare
+	# table until the first real gamestate arrives, instead of a stale sample
+	# game that has nothing to do with the match being set up.
+	if fixture_path.is_empty():
+		render(empty_state())
+		return
 
 	var state := _load_fixture()
 	# Bail out quietly if loading failed - _load_fixture already reported why.
@@ -632,6 +663,7 @@ func render(state: Dictionary) -> void:
 
 	if not demo_resolving_action_id.is_empty():
 		_build_resolving_action(demo_resolving_action_id)
+	_detect_played_action(state)
 
 	# TCO's right column carries the token card, prophecies and tide card at
 	# the top and the prompt at the bottom (ReferenceCardPane.jsx + the
@@ -646,7 +678,7 @@ func render(state: Dictionary) -> void:
 	# The log is an OVERLAY, not part of the board, so it is re-raised after
 	# the board is rebuilt rather than drawn inline. show_log only seeds the
 	# first frame; after that the L key owns it.
-	if _log_layer != null or show_log:
+	if show_log:
 		_build_log_overlay()
 
 	# Close the pooling window before the sweep, so anything the overlays
@@ -961,6 +993,7 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("hand", [])
 	if cards.is_empty():
 		return at.x
+	var house_chosen: bool = player.get("activeHouse") != null
 	# Only YOUR hand reorders - the opponent's is theirs, and face-down anyway.
 	if face_up:
 		cards = _sorted_hand(cards)
@@ -979,6 +1012,15 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 	# and is rotated to match, which is exactly how a real fanned hand behaves.
 	var pivot := Vector2(centre_x, at.y + FAN_RADIUS * dir)
 	var rightmost := centre_x
+	var built: Array[Node2D] = []
+	# The positions/rotations cards are heading FOR, recorded as they are laid
+	# out. Reading them back off the nodes afterwards does not work: a pooled
+	# card is TWEENED to its new home, so straight after layout it still
+	# reports the position it had last render - and the hit-area maths below
+	# would be measuring the previous arrangement. That is what made hover and
+	# dragging go wrong specifically after a rearrange.
+	var built_pos: Array[Vector2] = []
+	var built_rot: Array[float] = []
 
 	for i in count:
 		# `t` is this card's position along the fan as 0.0 -> 1.0.
@@ -1004,17 +1046,65 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 		# Status applies to the hand as well as the table: canPlay is how the
 		# server says "you could play this right now", and selectable/
 		# unselectable matter whenever a prompt is targeting cards in hand.
-		hand_card.set_status(cards[i], face_up)
+		# The canPlay dim is suppressed until a house has been chosen. Before
+		# that choice keyteki reports canPlay false for EVERY card - nothing is
+		# playable until you have picked - so dimming on it greys out the whole
+		# hand at precisely the moment you are reading it to decide which house
+		# to call. activeHouse is null until the choice is made.
+		hand_card.set_status(cards[i], face_up and house_chosen)
 		# my_hand.gd reads this to decide what may be dragged. face_up is true
 		# only for your own hand, so it doubles as "these are yours to hold".
 		hand_card.set_meta("in_hand", face_up)
+		# Hover lift, on your own hand only - the same test dragging uses.
+		# Connected here rather than in _card() because this is the only place
+		# the effect makes sense: a card in play has nowhere to lift to.
+		#
+		# The meta guard matters: a POOLED card comes back through here every
+		# render, and .bind() builds a fresh Callable each time, so is_connected
+		# cannot be relied on to spot the duplicate. Wire each node once.
+		if face_up and not hand_card.get_meta("hover_wired", false):
+			hand_card.set_meta("hover_wired", true)
+			hand_card.hover_started.connect(_on_hand_hover.bind(hand_card))
+			hand_card.hover_ended.connect(_on_hand_hover_end.bind(hand_card))
 		# w/2 ignores the extra width rotation adds - close enough, since a
 		# gap gets added on top of this at the call site anyway.
+		hand_card.set_meta("card_type", str(cards[i].get("type", "")))
 		if face_up:
 			_hand_slots.append({"uuid": str(cards[i].get("uuid", "")), "x": pos.x})
+		# Kept so the hit areas can be trimmed once every card's position is
+		# known - a card's visible width depends on where its NEIGHBOUR lands,
+		# which is not known yet inside this loop.
+		built.append(hand_card)
+		built_pos.append(pos)
+		built_rot.append(angle * dir)
 		rightmost = maxf(rightmost, pos.x + w / 2.0)
 
+	_trim_hand_hit_areas(built, built_pos, built_rot)
 	return rightmost
+
+
+## Narrows each hand card's hit area to the strip its neighbour does not cover.
+##
+## Cards in a fan overlap, and a full-face hit area reaches underneath the card
+## drawn on top - so pointing at the visible sliver of one card could hover the
+## one beneath it. The visible strip runs from a card's left edge to where the
+## next card starts, and the last card keeps its whole face.
+##
+## The gap is measured along each card's OWN x-axis, not the screen's, because
+## fan cards are rotated: rotating the offset back by the card's rotation and
+## dividing by its scale converts a board-space distance into the texture-space
+## width set_hit_slice expects.
+func _trim_hand_hit_areas(built: Array[Node2D], at: Array[Vector2], rot: Array[float]) -> void:
+	for i in built.size():
+		var card := built[i]
+		if i == built.size() - 1:
+			card.reset_hit_area()
+			continue
+		# Target positions, not current ones - see built_pos above.
+		var offset: Vector2 = at[i + 1] - at[i]
+		var along: float = offset.rotated(-rot[i]).x
+		var sx: float = card.scale.x if card.scale.x != 0.0 else 1.0
+		card.set_hit_slice(along / sx)
 
 
 ## Splits one player's cards in play into the two rows KeyForge actually uses.
@@ -1088,6 +1178,12 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool, mine: bool = true
 
 	var total: float = cards_width + (cards.size() - 1) * gap
 	var x: float = at.x - total / 2.0 if centred else at.x
+	# Remember where MY battleline sits, so a dragged card can be shown the
+	# flank it would join. Recorded during layout for the same reason the hand
+	# hit areas are: pooled cards are tweened, so their node positions lag a
+	# render behind and cannot be measured afterwards.
+	if centred and mine:
+		_my_line = {"y": at.y, "w": card_w, "left": INF, "right": -INF}
 	for i in cards.size():
 		# Cards are positioned by their CENTRE, so advance half a width, place,
 		# then advance the other half plus the gap.
@@ -1104,6 +1200,9 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool, mine: bool = true
 			nudge = TAUNT_NUDGE * (card_w / CARD_W_BOARD)
 			if at.y >= %Divider.position.y:
 				nudge = -nudge
+		if centred and mine:
+			_my_line["left"] = minf(float(_my_line["left"]), x)
+			_my_line["right"] = maxf(float(_my_line["right"]), x)
 		_card_with_upgrades(cards[i], Vector2(x, at.y + nudge), card_w, mine)
 		x += widths[i] / 2.0 + gap
 
@@ -1254,8 +1353,9 @@ func show_zoom(card_id: String) -> void:
 		return
 	_zoom_card_id = card_id
 	_zoom_layer = Node2D.new()
-	# Drawn last => painted over everything else, which is what "floating
-	# above the table" means when there is no z-index in play.
+	# Above everything the board draws, including a hovered hand card
+	# (z_index 1). Overlays must never be sat on top of by a card.
+	_zoom_layer.z_index = OVERLAY_Z
 	add_child(_zoom_layer)
 
 	var card := CardScene.instantiate()
@@ -1311,14 +1411,34 @@ func _build_prompt(player: Dictionary) -> void:
 			else:
 				text_buttons.append(button)
 
+	# A drag has already answered the flank question, so answer it and draw
+	# nothing. Only exact button matches count: the prompt also carries Deploy
+	# variants and a Cancel, and picking one of those by accident would put the
+	# creature somewhere the player did not ask for.
+	if not _pending_flank.is_empty():
+		for button: Dictionary in text_buttons:
+			if str(button.get("text", "")) == _pending_flank:
+				_pending_flank = ""
+				button_pressed.emit(button)
+				return
+		# A prompt arrived that is NOT the flank question - the play was
+		# refused, or something else needs answering first. Forget the intent
+		# rather than let it fire at some unrelated prompt later.
+		if not text_buttons.is_empty():
+			_pending_flank = ""
+
 	# --- measure ----------------------------------------------------------
 	var body_h: float = 0.0
 	if menu_title != null:
-		body_h += PROMPT_TEXT_H
+		body_h += _prompt_text_height(str(menu_title))
 	if not text_buttons.is_empty():
 		body_h += text_buttons.size() * (PROMPT_BTN_H + PROMPT_BTN_GAP)
 	if not icon_buttons.is_empty():
-		body_h += ICON_BTN_SIZE + PROMPT_BTN_GAP
+		# As many ROWS as the icons need. A house prompt is usually three
+		# sigils and fits on one line, but nothing guarantees that - some
+		# prompts offer every house - and a single row simply ran off both
+		# sides of the panel once it outgrew the width.
+		body_h += _icon_rows(icon_buttons.size()) * (ICON_BTN_SIZE + PROMPT_BTN_GAP)
 	# Controls (targeting readouts, lookups, pickers) sit above the buttons.
 	var controls: Array = player.get("controls", []) if player.get("controls") is Array else []
 	var control_h: float = _measure_controls(controls)
@@ -1343,11 +1463,12 @@ func _build_prompt(player: Dictionary) -> void:
 	# --- body, top-down now that the panel is the right size --------------
 	var y: float = pos.y + PROMPT_HEADER_H + 8.0
 	if menu_title != null:
-		var m := _label(str(menu_title), 13, C_DIM, Vector2(pos.x + PROMPT_PAD, y))
-		m.size = Vector2(size.x - 2.0 * PROMPT_PAD, PROMPT_TEXT_H)
+		var text_h := _prompt_text_height(str(menu_title))
+		var m := _label(str(menu_title), PROMPT_TEXT_SIZE, C_DIM, Vector2(pos.x + PROMPT_PAD, y))
+		m.size = Vector2(size.x - 2.0 * PROMPT_PAD, text_h)
 		# Prompts can be long sentences, so wrap instead of overflowing.
 		m.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		y += PROMPT_TEXT_H
+		y += text_h
 
 	if control_h > 0.0:
 		y = _build_controls(controls, pos, size, y)
@@ -1363,9 +1484,22 @@ func _build_prompt(player: Dictionary) -> void:
 		y += PROMPT_BTN_H + PROMPT_BTN_GAP
 
 	if not icon_buttons.is_empty():
-		var row_w: float = icon_buttons.size() * ICON_BTN_SIZE + (icon_buttons.size() - 1) * ICON_BTN_GAP
+		var per_row: int = _icons_per_row()
+		var placed := 0
+		# Each row is centred on its own contents, so a final short row sits
+		# under the middle of the one above rather than hugging the left edge.
+		var row_count: int = mini(per_row, icon_buttons.size())
+		var row_w: float = row_count * ICON_BTN_SIZE + (row_count - 1) * ICON_BTN_GAP
 		var ix: float = pos.x + (size.x - row_w) / 2.0
 		for button: Dictionary in icon_buttons:
+			if placed > 0 and placed % per_row == 0:
+				# Start the next row, re-centred for however many icons are
+				# left to place on it.
+				y += ICON_BTN_SIZE + PROMPT_BTN_GAP
+				row_count = mini(per_row, icon_buttons.size() - placed)
+				row_w = row_count * ICON_BTN_SIZE + (row_count - 1) * ICON_BTN_GAP
+				ix = pos.x + (size.x - row_w) / 2.0
+			placed += 1
 			var tex := _icon("house/%s" % button.get("icon"))
 			if tex == null:
 				# Rare (missing art for a house), so fall back to plain text
@@ -1487,6 +1621,9 @@ func _pile_is_viewable(pile_name: String, contents: Array) -> bool:
 func show_pile(title: String, cards: Array) -> void:
 	hide_pile()
 	_pile_layer = Node2D.new()
+	# Above everything the board draws, including a hovered hand card
+	# (z_index 1). Overlays must never be sat on top of by a card.
+	_pile_layer.z_index = OVERLAY_Z
 	add_child(_pile_layer)
 
 	# Six across at most, but never wider than the pile actually is - a
@@ -1557,6 +1694,9 @@ func show_card_menu(card_data: Dictionary, at: Vector2) -> void:
 	if items.is_empty():
 		return
 	_menu_layer = Node2D.new()
+	# Above everything the board draws, including a hovered hand card
+	# (z_index 1). Overlays must never be sat on top of by a card.
+	_menu_layer.z_index = OVERLAY_Z
 	add_child(_menu_layer)
 
 	var w: float = 200.0            # matches TCO's .menu width
@@ -1652,17 +1792,25 @@ func _build_reference_pane(player: Dictionary) -> void:
 ##
 ## So: full play width when it is off, a proper readable panel when it is on.
 func toggle_log() -> void:
+	# show_log is the SINGLE source of truth for whether the log is open, not
+	# just a starting value. It used to seed only the first frame, so once
+	# anything set it true - LiveGame does - every subsequent render rebuilt
+	# the overlay and closing it with L lasted exactly until the next gamestate.
+	show_log = not show_log
 	if _log_layer != null:
 		_log_layer.queue_free()
 		_log_layer = null
-		return
-	_build_log_overlay()
+	if show_log:
+		_build_log_overlay()
 
 
 func _build_log_overlay() -> void:
 	if _log_layer != null:
 		_log_layer.queue_free()
 	_log_layer = Node2D.new()
+	# Above everything the board draws, including a hovered hand card
+	# (z_index 1). Overlays must never be sat on top of by a card.
+	_log_layer.z_index = OVERLAY_Z
 	add_child(_log_layer)
 
 	var messages: Array = _last_state.get("messages", []) if _last_state.get("messages") is Array else []
@@ -1683,23 +1831,45 @@ func _build_log_overlay() -> void:
 	# genuinely variable height: a long message wraps to two or three lines,
 	# and stepping by a fixed amount made those overlap the line below. The
 	# container measures each child and stacks them, which is exactly the job.
+	# A real ScrollContainer, so a long game can be read back rather than just
+	# clipped. clip_contents alone kept the panel tidy but threw the overflow
+	# away - and a KeyForge turn can easily produce more lines than fit.
+	var scroll := ScrollContainer.new()
+	scroll.position = pos + Vector2(10.0, 32.0)
+	scroll.size = Vector2(size.x - 20.0, size.y - 42.0)
+	# The wheel and the scrollbar need to reach it, so this one Control must
+	# NOT ignore the mouse - unlike the panel chrome behind it.
+	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_log_layer.add_child(scroll)
+
 	var list := VBoxContainer.new()
-	list.position = pos + Vector2(10.0, 32.0)
-	list.size = Vector2(size.x - 20.0, size.y - 42.0)
+	# Fill the scroll viewport's width so wrapped lines measure correctly;
+	# height is driven by the content, which is what makes it scrollable.
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.custom_minimum_size = Vector2(size.x - 20.0, 0)
 	list.add_theme_constant_override("separation", 3)
 	list.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Clip so a burst of long messages cannot spill out past the panel.
-	list.clip_contents = true
-	_log_layer.add_child(list)
+	scroll.add_child(list)
 
 	# Newest at the bottom, as a chat log reads. The tail is capped generously
 	# and then clipped, rather than computed - the exact number that fits
 	# depends on how many of them wrapped.
-	for entry: Dictionary in messages.slice(maxi(0, messages.size() - 24)):
+	# The whole log now, not a 24-line tail: scrolling means there is somewhere
+	# for the history to live.
+	for entry: Dictionary in messages:
 		var line := _rich_message(entry.get("message", []))
 		remove_child(line)
-		line.custom_minimum_size = Vector2(size.x - 20.0, 0)
+		line.custom_minimum_size = Vector2(size.x - 34.0, 0)
 		list.add_child(line)
+
+	# Jump to the newest message. Deferred by two frames because the scroll
+	# range does not exist until the container has laid its children out -
+	# setting it immediately scrolls to the bottom of an empty box.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if is_instance_valid(scroll):
+		scroll.scroll_vertical = int(scroll.get_v_scroll_bar().max_value)
 
 
 func _panel_rect(pos: Vector2, size: Vector2, colour: Color) -> ColorRect:
@@ -1827,6 +1997,11 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		# appearance block above has already written the FINAL rotation onto
 		# the card, so hand it over as the target and wind the card back to
 		# where it started, or it would animate from its destination.
+		# A card caught mid-hover carries a lift offset. Drop it BEFORE the
+		# movement tween reads the card's position, or the lifted position
+		# becomes the point it animates from and the offset bakes in.
+		if card.has_method("clear_hover"):
+			card.clear_hover()
 		var to_rot := card.rotation
 		card.rotation = from_rot
 		_move_card_to(card, uuid, pos, to_rot)
@@ -1838,6 +2013,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		if card_id is String and card.card_id.is_empty():
 			card.card_id = card_id
 		card.set_meta("in_hand", false)
+		card.reset_hit_area()
 		_claimed[uuid] = true
 		return card
 
@@ -1873,6 +2049,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 	# for the rest of the game. _build_hand_row sets it back to true for the
 	# cards that really are in your hand.
 	card.set_meta("in_hand", false)
+	card.reset_hit_area()
 
 	# Physical cards sit above the mat and cast a shadow - the same sprite in
 	# black, nudged. `self_modulate` tints only that node; `modulate` would
@@ -2165,3 +2342,319 @@ func reorder_hand(uuid: String, to_x: float) -> bool:
 	_hand_order = order
 	render(_last_state)
 	return true
+
+
+## Plays a card by clicking it, which is what "play" means on the wire: the
+## stock client sends cardClicked with the uuid and lets the server decide
+## (GameBoard.jsx:222 -> game.cardClicked, game.js:410). There is no separate
+## "play card" command, so dropping a card onto the table and clicking it are
+## the same request - the drag is a gesture over the top of it.
+func play_card(uuid: String) -> void:
+	if uuid.is_empty():
+		return
+	card_clicked.emit(uuid)
+
+
+## A gamestate with two players and nothing in play: the mat, both bands, the
+## empty pile slots. Shaped exactly like a real state so render() needs no
+## special case - an empty board is just a board whose piles happen to be
+## empty, which is also what the table looks like before a match is dealt.
+##
+## `deck` on our side is not decoration: _identify_players uses the presence of
+## a deck pile to work out which player is the viewer, so without it the two
+## seats could come out swapped.
+func empty_state() -> Dictionary:
+	return {
+		"players": {
+			"you": _empty_player("you", true),
+			"opponent": _empty_player("opponent", false),
+		}
+	}
+
+
+func _empty_player(who: String, mine: bool) -> Dictionary:
+	var piles := {"hand": [], "cardsInPlay": [], "discard": [], "archives": [], "purged": []}
+	if mine:
+		piles["deck"] = []
+	return {
+		"name": who,
+		"user": {"username": who},
+		"cardPiles": piles,
+		# keys is an OBJECT ({red: bool, ...}), never a count - a number here
+		# does not just render wrong, it fails the cast in _build_band.
+		"stats": {"amber": 0, "keys": {}, "chains": 0, "keyCost": 6},
+		"houses": [],
+	}
+
+
+## Lifts a hovered hand card. Raising it above its neighbours is card.gd's job
+## via z_index - see set_hovered - rather than a move_child here.
+##
+## Reordering children was the obvious approach and the wrong one. Moving a
+## card to the end shifts every sibling after it, so hovering a second card
+## before the first settles leaves the stored indices stale and cards stay
+## stacked wrongly; and the end of the child list is AFTER the overlay layers,
+## so a hovered card drew over the log and the prompt panel too. z_index is a
+## per-node property that changes nothing about child order, so there is
+## nothing to restore and nothing to get out of step.
+func _on_hand_hover(_id: String, card: Node2D) -> void:
+	# Checked HERE rather than by connecting only hand cards, because the
+	# connection outlives the hand. Card nodes are pooled: play a card and the
+	# same node is reused on the table, still carrying the hover wiring it was
+	# given while in your hand - so it would lift on the board too. in_hand is
+	# rewritten on every card every render, so asking at hover time is the
+	# version that cannot go stale.
+	if not card.get_meta("in_hand", false):
+		return
+	# Not while the card is still travelling. A rearrange re-renders and slides
+	# every card to a new slot; if the pointer is resting over the hand, cards
+	# arrive under it and hover fires MID-SLIDE. set_hovered would then record
+	# a moving position as the base it must return to, and two tweens would
+	# write `position` at once - so the card judders and settles somewhere it
+	# was never meant to be. Waiting for the slide to finish costs nothing:
+	# the pointer is still there, and mouse_entered fires again on the next
+	# move.
+	if _card_is_moving(card):
+		return
+	card.set_hovered(true)
+
+
+func _on_hand_hover_end(card: Node2D) -> void:
+	# No in_hand check: a card that left the hand mid-hover must still be
+	# allowed to drop back, or it would keep the lift permanently.
+	card.set_hovered(false)
+
+
+# ---- the resolving action card ----------------------------------------------
+# A card mid-resolution is in location 'being played' (Card.js:456), which is
+# in NONE of the five piles a gamestate sends - so it cannot be read out of the
+# state directly. It has to be spotted as an EVENT: an action card that was in
+# somebody's hand last render and is in their discard now was just played.
+#
+# This is the same technique as the damage flash, and the same principle the
+# whole animation layer rests on: a state says what is true, a comparison
+# between two states says what happened.
+
+## How many log messages have been accounted for. Negative until the first
+## state arrives, which is how "adopt the history" is distinguished from
+## "nothing new has happened".
+var _seen_messages: int = -1
+
+## How long the played card stays up. Long enough to read the text on it.
+@export var action_display_seconds: float = 4.0
+
+## Bumped every time the display changes. A pending timeout only acts if its
+## generation is still current.
+var _action_gen: int = 0
+
+
+func _detect_played_action(state: Dictionary) -> void:
+	var messages: Array = state.get("messages", []) if state.get("messages") is Array else []
+
+	# First state seen: adopt the history without replaying it, or joining a
+	# game in progress would flash every action played so far.
+	if _seen_messages < 0:
+		_seen_messages = messages.size()
+		return
+	# The log only ever grows; if it shrank, this is a different game.
+	if messages.size() < _seen_messages:
+		_seen_messages = messages.size()
+		return
+	if messages.size() == _seen_messages:
+		return
+
+	var played_id := ""
+	for i in range(_seen_messages, messages.size()):
+		var parts: Variant = (messages[i] as Dictionary).get("message")
+		if not (parts is Array):
+			continue
+		# keyteki writes "{0} plays {1}" (BasePlayAction.js:19), so the verb
+		# arrives as a plain-text fragment between two argument fragments.
+		# Reading it is how we tell a card being PLAYED from one being
+		# discarded, returned or purged - which all move a card into the same
+		# pile and are indistinguishable from the piles alone.
+		var says_plays := false
+		for part: Variant in parts:
+			if part is String and (part as String).contains("plays"):
+				says_plays = true
+				break
+		if not says_plays:
+			continue
+		for part: Variant in parts:
+			if not (part is Dictionary):
+				continue
+			var frag: Dictionary = part
+			if str(frag.get("argType", "")) != "card":
+				continue
+			# Only actions get the centre-stage treatment. Creatures, artifacts
+			# and upgrades are already visible where they landed.
+			if str(frag.get("type", "")) != "action":
+				continue
+			played_id = str(frag.get("image", frag.get("id", "")))
+	_seen_messages = messages.size()
+	if not played_id.is_empty():
+		show_resolving_action(played_id)
+
+
+## Shows a played action card large and centred, then clears it. Lives outside
+## the render cycle in its own layer, like the zoom, because it is driven by an
+## event rather than by the state - a re-render must not wipe it mid-display.
+func show_resolving_action(card_id: String) -> void:
+	if card_id.is_empty():
+		return
+	hide_resolving_action()
+	_action_layer = Node2D.new()
+	# Above everything the board draws, including a hovered hand card
+	# (z_index 1). Overlays must never be sat on top of by a card.
+	_action_layer.z_index = OVERLAY_Z
+	add_child(_action_layer)
+	var card := CardScene.instantiate()
+	# Not interactive: it is an announcement, not something to click, and a hit
+	# area here would sit over the middle of the board swallowing clicks.
+	card.interactive = false
+	card.set_card(card_id)
+	card.set_display_width(ACTION_RESOLVE_W)
+	card.position = %ActionResolve.position
+	_action_layer.add_child(card)
+
+	# Generation counter rather than a timer handle. Several displays can be in
+	# flight at once - each await outlives its own call - and without this an
+	# OLD timer firing would tear down a newer card that had only just gone up,
+	# which is the other half of why display times looked random.
+	_action_gen += 1
+	var gen := _action_gen
+	await get_tree().create_timer(maxf(0.5, action_display_seconds)).timeout
+	if gen == _action_gen:
+		hide_resolving_action()
+
+
+func hide_resolving_action() -> void:
+	# Bump the generation so any timer still counting is spent - otherwise a
+	# card dismissed early by a click would be "hidden" again later, freeing
+	# whatever had replaced it in the meantime.
+	_action_gen += 1
+	if _action_layer != null:
+		_action_layer.queue_free()
+		_action_layer = null
+
+
+## True while a movement tween is still carrying this card to its slot.
+func _card_is_moving(card: Node2D) -> bool:
+	var uuid := str(card.card_uuid)
+	if not _card_tweens.has(uuid):
+		return false
+	var tween: Tween = _card_tweens[uuid]
+	return is_instance_valid(tween) and tween.is_running()
+
+
+## How many icon buttons fit across the prompt panel, and how many rows that
+## many icons therefore need. Both the height calculation and the layout have
+## to agree on this, so it lives in one place rather than being worked out
+## twice - a mismatch would size the panel for a different shape than the one
+## drawn into it.
+func _icons_per_row() -> int:
+	var available: float = RIGHT_COL_W - 2.0 * PROMPT_PAD
+	# Solve n * SIZE + (n-1) * GAP <= available for n.
+	var n := int(floor((available + ICON_BTN_GAP) / (ICON_BTN_SIZE + ICON_BTN_GAP)))
+	return maxi(1, n)
+
+
+func _icon_rows(count: int) -> int:
+	if count <= 0:
+		return 0
+	return int(ceil(float(count) / float(_icons_per_row())))
+
+
+## How tall the prompt's menuTitle will actually be once wrapped.
+##
+## It used to be a flat 60px, which is fine for "Choose a house" and not fine
+## for the many prompts that are a full sentence: the text wrapped correctly
+## but the panel only ever reserved three lines for it, so the rest spilled out
+## of the bottom of the box.
+##
+## Measured with the same font size it is drawn at, against the same width it
+## is given, so the number the panel is sized by and the text that lands in it
+## cannot disagree. The measurement happens BEFORE anything is drawn, which is
+## what the whole grows-upward prompt panel depends on.
+func _prompt_text_height(text: String) -> float:
+	if text.is_empty():
+		return 0.0
+	var font := ThemeDB.fallback_font
+	if font == null:
+		return PROMPT_TEXT_H
+	var wrapped := font.get_multiline_string_size(
+			text,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			RIGHT_COL_W - 2.0 * PROMPT_PAD,
+			PROMPT_TEXT_SIZE)
+	# A little breathing room under the last line, and never less than the old
+	# fixed height - short prompts looked right at that size.
+	return maxf(PROMPT_TEXT_H, wrapped.y + 10.0)
+
+
+# ---- dropping a card onto the battleline -------------------------------------
+
+## Where a creature dropped at `x` would land, as a board position.
+##
+## keyteki only ever offers the two FLANKS for an ordinary creature play
+## (PutIntoPlayAction.js:116 builds ['Left', 'Right']), so the drop does not
+## choose an arbitrary slot - it chooses a side. Which side is decided by the
+## midpoint of the existing line, which is what makes the answer feel obvious:
+## drop it nearer the left end and it joins the left end.
+func flank_for(x: float) -> String:
+	if _my_line.is_empty() or float(_my_line.get("left", INF)) == INF:
+		return "Left"
+	var mid: float = (float(_my_line["left"]) + float(_my_line["right"])) / 2.0
+	return "Left" if x < mid else "Right"
+
+
+func _flank_slot(x: float) -> Vector2:
+	var y: float = float(_my_line.get("y", %MyCreature.position.y)) if not _my_line.is_empty() \
+			else %MyCreature.position.y
+	if _my_line.is_empty() or float(_my_line.get("left", INF)) == INF:
+		# Empty battleline: the card would be the whole line, so the slot is
+		# the row's own anchor.
+		return Vector2(%MyCreature.position.x, y)
+	var w: float = float(_my_line.get("w", CARD_W_BOARD))
+	if flank_for(x) == "Left":
+		return Vector2(float(_my_line["left"]) - w - CARD_GAP, y)
+	return Vector2(float(_my_line["right"]) + w + CARD_GAP, y)
+
+
+## Draws a ghost slot where a dragged creature would land. Called every frame
+## of a drag, so it moves the existing marker rather than rebuilding it.
+func show_drop_preview(x: float) -> void:
+	var at := _flank_slot(x)
+	var w: float = float(_my_line.get("w", CARD_W_BOARD))
+	var h: float = w * CARD_RATIO
+	if _drop_layer == null:
+		_drop_layer = Node2D.new()
+		# Above the table so it is not hidden behind a creature, below the
+		# overlays and below the dragged card itself.
+		_drop_layer.z_index = 1
+		add_child(_drop_layer)
+		var fill := _panel_rect(Vector2.ZERO, Vector2(w, h), Color(1.0, 0.83, 0.35, 0.16))
+		fill.name = "Fill"
+		_drop_layer.add_child(fill)
+		var edge := _panel_rect(Vector2.ZERO, Vector2(w, 3.0), C_ACTIVE)
+		edge.name = "Edge"
+		_drop_layer.add_child(edge)
+	# _panel_rect positions by top-left; the slot is a centre.
+	var top_left := at - Vector2(w, h) / 2.0
+	(_drop_layer.get_node("Fill") as ColorRect).position = top_left
+	(_drop_layer.get_node("Edge") as ColorRect).position = top_left
+
+
+func hide_drop_preview() -> void:
+	if _drop_layer != null:
+		_drop_layer.queue_free()
+		_drop_layer = null
+
+
+## Plays a card dropped at `x`, remembering which flank that implies so the
+## prompt keyteki is about to send can be answered without showing it.
+func play_card_at(uuid: String, x: float, card_type: String) -> void:
+	hide_drop_preview()
+	if card_type == "creature":
+		_pending_flank = flank_for(x)
+	play_card(uuid)

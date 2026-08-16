@@ -30,3 +30,49 @@ position = Vector2(1455, 739)
 [node name="MyHand" type="Marker2D" parent="Zones" unique_id=1579253164]
 unique_name_in_owner = true
 position = Vector2(665, 779)
+
+[node name="ActionResolve" type="Marker2D" parent="Zones"]
+unique_name_in_owner = true
+position = Vector2(665, 450)
+
+[node name="Layout" type="Node2D" parent="."]
+
+[node name="PlayLeft" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(40, 450)
+
+[node name="PlayRight" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(1290, 450)
+
+[node name="Divider" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(0, 450)
+
+[node name="OppBand" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(0, 0)
+
+[node name="MyBand" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(0, 796)
+
+[node name="ReferencePane" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(1310, 120)
+
+[node name="PromptAnchor" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(1310, 776)
+
+[node name="ZoomPanel" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(1288, 120)
+
+[node name="LogPanel" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(48, 450)
+
+[node name="PilePopup" type="Marker2D" parent="Layout"]
+unique_name_in_owner = true
+position = Vector2(800, 450)

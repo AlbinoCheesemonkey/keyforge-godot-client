@@ -92,17 +92,44 @@ signal menu_item_chosen(uuid: String, item: Dictionary)
 # paper and a very common early trip-up.
 const VIEW := Vector2(1600, 900)      # must match project.godot's viewport
 const BAND_H := 104.0                 # height of each player's dark band
-const PLAY_LEFT := 40.0               # rows are centred between these two, not
-const PLAY_RIGHT := 1290.0            # in the whole window - the prompt panel
-									  # occupies the space to the right
-const DIVIDER_Y := 450.0              # the mat's centre seam
+
+
+# ---- POSITIONS LIVE IN Board.tscn, NOT HERE ---------------------------------
+# Every fixed anchor on this board is a Marker2D in Board.tscn, so the layout
+# is tuned by dragging in the editor instead of editing a number and re-running.
+# Sizes stay constants below: a Marker2D is a point, so it can express "where
+# the prompt's bottom-left corner is" but not "how wide the column is".
+#
+# Under Zones - where CARDS go:
+#   %OppHand %OppArtifact %OppCreature %MyCreature %MyArtifact %MyHand
+#     A row's ANCHOR. That means its CENTRE for creature and hand rows, and its
+#     LEFT EDGE for the left-aligned artifact rows (see _build_play_row).
+#   %ActionResolve  centre of the big resolving-action card.
+#
+# Under Layout - the table furniture and UI panels:
+#   %PlayLeft %PlayRight   x only: the horizontal bounds a row may shrink into.
+#                          Rows no longer POSITION against these (their markers
+#                          do that), but the width budget is still measured
+#                          between them.
+#   %Divider               y only: the mat's centre seam. Also decides which
+#                          side of the table a card is on, for taunt nudges.
+#   %OppBand %MyBand       y only: the top edge of each player's dark band.
+#   %ReferencePane         top-left of the reference pane (token/prophecy).
+#   %PromptAnchor          BOTTOM-left of the prompt panel - it grows upward.
+#   %ZoomPanel             top-left of the hover card zoom.
+#   %LogPanel              left edge and vertical CENTRE of the log overlay.
+#   %PilePopup             centre of the pile popup.
+#
+# All of them survive a re-render because _clear() keeps anything with an
+# `owner` - i.e. anything placed in the scene rather than generated in code.
 
 
 # These six rows are now Marker2D nodes in Board.tscn, draggable in the editor.
 # A marker means "where the row ANCHORS" - which is its CENTRE for creature and
 # hand rows, but its LEFT EDGE for artifact rows, because those are left-
 # aligned. Same node type, two meanings, decided by the `centred` flag below.
-# The notes that follow are why the default positions are what they are - drag# against that reasoning knowingly, not accidentally.
+# The notes that follow are why the default positions are what they are - drag
+# against that reasoning knowingly, not accidentally.
 # ROW_OPP_HAND and ROW_MY_HAND (below, past the other rows) are chosen by a
 # calculation, not eyeballed - see the comment above ROW_MY_HAND for why that
 # matters and what the numbers are.
@@ -191,7 +218,6 @@ const TAUNT_NUDGE := 15.0 * (CARD_W_BOARD / 65.0)
 # The right-hand UI column. Narrowed from 280 to match TCO's own prompt
 # column, which is Tailwind's `w-64` = 256px (GameBoard.jsx:396).
 const RIGHT_COL_W := 256.0
-const RIGHT_COL_LEFT := PLAY_RIGHT + 20.0
 
 # The prompt sits at the BOTTOM of the column and GROWS UPWARD as it gains
 # buttons. That direction is the whole fix for a bug that stood since Step 11:
@@ -200,7 +226,6 @@ const RIGHT_COL_LEFT := PLAY_RIGHT + 20.0
 # button 58px below the panel's own floor. Anchoring the bottom edge and
 # recomputing the height per render means the panel can never be too short,
 # whatever a prompt throws at it. Hence these are functions, not consts.
-const PROMPT_BOTTOM := VIEW.y - BAND_H - 20.0
 const PROMPT_HEADER_H := 30.0     # title bar
 const PROMPT_TEXT_H := 60.0       # wrapped menuTitle
 const PROMPT_BTN_H := 30.0
@@ -210,7 +235,6 @@ const PROMPT_PAD := 14.0
 # The reference pane at the TOP of the column, holding the things TCO keeps
 # there and this client had nowhere for: the token creature card, the
 # prophecy grid, and the tide card (ReferenceCardPane.jsx).
-const REF_TOP := BAND_H + 16.0
 const REF_CARD_W := 108.0
 
 # Card zoom. TCO floats this over everything at the top-right rather than
@@ -219,7 +243,6 @@ const REF_CARD_W := 108.0
 # size there is 338x473; ours is sized from the card art's own ratio instead
 # so it cannot distort.
 const ZOOM_W := 300.0
-const ZOOM_POS := Vector2(VIEW.x - ZOOM_W - 12.0, BAND_H + 16.0)
 
 # House-choice buttons, drawn as a bare row of sigils rather than text.
 const ICON_BTN_SIZE := 48.0
@@ -529,8 +552,8 @@ func render(state: Dictionary) -> void:
 	_build_mat()
 	# Both return where their pile slots begin, so deck info (below) knows
 	# its real right-hand boundary for each player.
-	var opp_pile_left := _build_band(_opp, 0.0)
-	var me_pile_left := _build_band(_me, VIEW.y - BAND_H)
+	var opp_pile_left := _build_band(_opp, %OppBand.position.y)
+	var me_pile_left := _build_band(_me, %MyBand.position.y)
 
 	_build_play_rows(_opp, %OppCreature.position, %OppArtifact.position)
 	_build_play_rows(_me, %MyCreature.position, %MyArtifact.position)
@@ -545,9 +568,11 @@ func render(state: Dictionary) -> void:
 	# Built into _build_band, deck info would sometimes render then get
 	# painted over by a hand card on top of it. As a separate, later pass it
 	# always wins that overlap instead.
-	_build_deck_info(_opp, BAND_NAME_Y_OFFSET, BAND_ICON_Y_OFFSET, not hide_decks,
+	_build_deck_info(_opp, %OppBand.position.y + BAND_NAME_Y_OFFSET,
+			%OppBand.position.y + BAND_ICON_Y_OFFSET, not hide_decks,
 			opp_hand_right, opp_pile_left)
-	_build_deck_info(_me, VIEW.y - BAND_H + BAND_NAME_Y_OFFSET, VIEW.y - BAND_H + BAND_ICON_Y_OFFSET, not hide_decks,
+	_build_deck_info(_me, %MyBand.position.y + BAND_NAME_Y_OFFSET,
+			%MyBand.position.y + BAND_ICON_Y_OFFSET, not hide_decks,
 			me_hand_right, me_pile_left)
 
 	if not demo_resolving_action_id.is_empty():
@@ -669,7 +694,7 @@ func _build_mat() -> void:
 	_rect(Vector2(0, VIEW.y - 90), Vector2(VIEW.x, 90), Color(0, 0, 0, 0.10))
 
 	# Centre line, like the printed seam between the two halves of the mat.
-	_rect(Vector2(0, DIVIDER_Y - 1), Vector2(VIEW.x, 2), Color(0.25, 0.22, 0.18, 0.35))
+	_rect(Vector2(0, %Divider.position.y - 1), Vector2(VIEW.x, 2), Color(0.25, 0.22, 0.18, 0.35))
 
 
 # ---- stat band -------------------------------------------------------------
@@ -966,7 +991,7 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool) -> void:
 	# A sideways (exhausted) card eats its own HEIGHT in horizontal space, so
 	# it costs CARD_RATIO times as much room as an upright one. Counting the
 	# row in those units is what lets one division solve for the width.
-	var available: float = PLAY_RIGHT - PLAY_LEFT
+	var available: float = %PlayRight.position.x - %PlayLeft.position.x
 	var span_units: float = 0.0
 	for card_data: Dictionary in cards:
 		span_units += CARD_RATIO if card_data.get("exhausted", false) else 1.0
@@ -1005,7 +1030,7 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool) -> void:
 			# Scaled with the row's card width so the gesture stays in
 			# proportion when a crowded row has shrunk its cards.
 			nudge = TAUNT_NUDGE * (card_w / CARD_W_BOARD)
-			if at.y >= DIVIDER_Y:
+			if at.y >= %Divider.position.y:
 				nudge = -nudge
 		_card_with_upgrades(cards[i], Vector2(x, at.y + nudge), card_w)
 		x += widths[i] / 2.0 + gap
@@ -1124,7 +1149,7 @@ func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_but
 ## gold glow behind it is the only embellishment: the point is that nothing
 ## else on the table should be competing for attention with it.
 func _build_resolving_action(card_id: String) -> void:
-	var center := Vector2((PLAY_LEFT + PLAY_RIGHT) / 2.0, DIVIDER_Y)
+	var center: Vector2 = %ActionResolve.position
 	_card(card_id, center, ACTION_RESOLVE_W)
 
 
@@ -1150,7 +1175,7 @@ func show_zoom(card_id: String) -> void:
 	card.set_card(card_id)
 	card.set_display_width(ZOOM_W)
 	# Positioned by its CENTRE, like every other card here.
-	card.position = ZOOM_POS + Vector2(ZOOM_W, ZOOM_W * CARD_RATIO) / 2.0
+	card.position = %ZoomPanel.position + Vector2(ZOOM_W, ZOOM_W * CARD_RATIO) / 2.0
 	_zoom_layer.add_child(card)
 
 
@@ -1208,7 +1233,7 @@ func _build_prompt(player: Dictionary) -> void:
 	body_h += control_h
 
 	var size := Vector2(RIGHT_COL_W, PROMPT_HEADER_H + body_h + PROMPT_PAD)
-	var pos := Vector2(RIGHT_COL_LEFT, PROMPT_BOTTOM - size.y)
+	var pos := Vector2(%PromptAnchor.position.x, %PromptAnchor.position.y - size.y)
 
 	# --- chrome -----------------------------------------------------------
 	# Drop shadow first (offset, translucent black), then the panel over it.
@@ -1386,7 +1411,7 @@ func show_pile(title: String, cards: Array) -> void:
 	# Clamped so a big discard pile cannot grow off the screen; the grid is
 	# capped to what fits rather than scrolling, which would need a Container.
 	size.y = minf(size.y, VIEW.y - 2.0 * BAND_H - 40.0)
-	var pos := Vector2((VIEW.x - size.x) / 2.0, (VIEW.y - size.y) / 2.0)
+	var pos: Vector2 = %PilePopup.position - size / 2.0
 
 	_pile_layer.add_child(_panel_rect(pos + Vector2(5, 6), size, Color(0, 0, 0, 0.45)))
 	_pile_layer.add_child(_panel_rect(pos, size, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.98)))
@@ -1486,8 +1511,8 @@ func _reparent(node: Node, layer: Node2D) -> void:
 ## this client previously had nowhere to put them, so `tokenCard` and
 ## `prophecyCards` only ever showed up as extra pile slots.
 func _build_reference_pane(player: Dictionary) -> void:
-	var y: float = REF_TOP
-	var x: float = RIGHT_COL_LEFT
+	var y: float = %ReferencePane.position.y
+	var x: float = %ReferencePane.position.x
 
 	var token_card: Variant = player.get("tokenCard")
 	if token_card is Dictionary:
@@ -1550,7 +1575,7 @@ func _build_log_overlay() -> void:
 
 	var messages: Array = _last_state.get("messages", []) if _last_state.get("messages") is Array else []
 	var size := Vector2(430.0, 430.0)
-	var pos := Vector2(PLAY_LEFT + 8.0, DIVIDER_Y - size.y / 2.0)
+	var pos := Vector2(%LogPanel.position.x, %LogPanel.position.y - size.y / 2.0)
 
 	_log_layer.add_child(_panel_rect(pos + Vector2(4, 5), size, Color(0, 0, 0, 0.35)))
 	_log_layer.add_child(_panel_rect(pos, size, Color(C_PANEL.r, C_PANEL.g, C_PANEL.b, 0.95)))

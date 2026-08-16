@@ -77,6 +77,10 @@ const AUTO_CONFIRM_PROMPTS := {
 ## before the server has processed our click.
 var _last_auto_confirmed: String = ""
 
+## False until the bridge reports a game-node connection. Guards every
+## outbound click - see the connection in _ready.
+var _game_ready: bool = false
+
 
 func _ready() -> void:
 	# The log has never been exercised against a real, scrolling game before -
@@ -88,6 +92,22 @@ func _ready() -> void:
 		push_error("[LiveGame] bridge connection error: %s" % reason)
 	)
 	BridgeClient.game_event.connect(_on_game_event)
+	# The board reports clicks without knowing anything about the network -
+	# this is where a click actually becomes a game-node command.
+	_board.button_pressed.connect(_send_button)
+	_board.card_clicked.connect(_send_card_click)
+	_board.menu_item_chosen.connect(_send_menu_item)
+	# The board can be clicked from the moment it draws, which is BEFORE the
+	# game-node connection exists (it renders a leftover state while the lobby
+	# is still setting the match up). Sending then makes the bridge complain
+	# and dumps a GDScript backtrace, so clicks are simply dropped until there
+	# is somewhere to send them.
+	BridgeClient.bridge_event.connect(func(event_name: String, _args: Array) -> void:
+		if event_name == "game-connected":
+			_game_ready = true
+		elif event_name == "game-disconnected":
+			_game_ready = false
+	)
 
 	if spectate:
 		_board.perspective_username = perspective_username
@@ -196,12 +216,51 @@ func _maybe_auto_confirm(state: Dictionary) -> void:
 	_last_auto_confirmed = signature
 
 	print("[LiveGame] auto-confirming setup prompt '%s' -> '%s'" % [prompt_title, button.get("text", "")])
+	_send_button(button)
+
+
+## Turns a raw button dict (as it arrives on the wire) into the click itself.
+## See the comment on _maybe_auto_confirm for why this is the whole protocol:
+## the game-node event is "game", whose first argument is the command and the
+## rest its arguments (onGameMessage, server/gamenode/gameserver.js:618).
+func _send_button(button: Dictionary) -> void:
+	if not _game_ready:
+		return
+	print("[LiveGame] sending button '%s' (arg=%s)" % [button.get("text", ""), button.get("arg")])
 	BridgeClient.send_game("game", [
 		button.get("command", "menuButton"),
 		button.get("arg"),
 		button.get("uuid"),
 		button.get("method")
 	])
+
+
+## A card click is its own, simpler message - not a "game" command with a
+## command/arg/uuid/method tuple like a button. The stock client sends it as
+## sendGameMessage('cardClicked', card.uuid) (GameBoard.jsx), which the
+## socket middleware turns into socket.emit('game', 'cardClicked', card.uuid)
+## - so the bridge's ["game", [command, ...args]] shape becomes
+## ["cardClicked", uuid] here, not the button tuple. The server (game.js
+## cardClicked -> this.pipeline.handleCardClicked) works out from context
+## whether that means "play this", "reap with this creature", "select this as
+## a target", etc. - Godot never needs to know which.
+func _send_card_click(uuid: String) -> void:
+	if not _game_ready:
+		return
+	print("[LiveGame] card clicked: %s" % uuid)
+	BridgeClient.send_game("game", ["cardClicked", uuid])
+
+
+## A card's ability-menu entry. Its own command, again taking the card's uuid
+## as the first argument and the raw menu item as the second - the stock
+## client sends exactly `sendGameMessage('menuItemClick', card.uuid, menuItem)`
+## (GameBoard.jsx:253), which the server hands to game.menuItemClick
+## (game.js:475). Nothing is reshaped here; the item goes over as it arrived.
+func _send_menu_item(uuid: String, item: Dictionary) -> void:
+	if not _game_ready:
+		return
+	print("[LiveGame] menu item '%s' on %s" % [item.get("text", ""), uuid])
+	BridgeClient.send_game("game", ["menuItemClick", uuid, item])
 
 
 func _run_setup() -> void:

@@ -50,6 +50,187 @@ const CORNER_RADIUS := 16
 # returns a real Texture2D rather than an untyped Variant.
 static var _tex_cache: Dictionary[String, Texture2D] = {}
 
+## client/assets/img/ inside a local keyteki checkout - the token/counter art
+## (damage.png, ward.png, armor.png, modifiedPower.png, ...). Same folder
+## board.gd reads house sigils and stat icons from.
+@export var ui_icon_dir: String = "/home/mikey/dev/keyforge/keyteki/client/assets/img/"
+
+# Token art is cached separately from card faces because it must NOT go
+# through _round_corners - a 200x200 counter disc has no corners to cut, and
+# rounding one would eat its edge.
+static var _icon_cache: Dictionary[String, Texture2D] = {}
+
+# ---- on-card overlays (ported from keyteki's archonMaker.js) ---------------
+# keyteki composites every on-card counter, the modified-power badge and the
+# armor badge onto a 300x420 fabric.js canvas - which is EXACTLY the
+# resolution of the card art PNG this Sprite2D already loads. So none of the
+# numbers below are invented: they are archonMaker.js's own coordinates,
+# reused unchanged.
+#
+# The trick that makes that work is that overlay nodes are added as CHILDREN
+# of this sprite and positioned in the texture's own coordinate space. A
+# child of a Node2D inherits its parent's transform, so they scale with
+# set_display_width() and rotate with set_exhausted() for free - and rotating
+# with the card is also what keyteki does, since there the tokens are painted
+# into the same canvas that gets rotated (.card-image.exhausted).
+
+const CANVAS := Vector2(300.0, 420.0)   # archonMaker.js:745 - the art size
+
+# The region of the art tokens may occupy: above the card's name banner.
+# archonMaker.js:954-957.
+const ART_TOP := 30.0
+const ART_BOTTOM := 200.0
+const ART_LEFT := 30.0
+const ART_RIGHT := 270.0
+const PREFERRED_TOKEN_W := 90.0
+const TOKEN_SPRITE_BASE := 106.0   # authored width the 50px font was sized against
+
+# Both badges are 60px wide with their number centred 30px in from the
+# top-left corner. archonMaker.js:891-945.
+const BADGE_W := 60.0
+const BADGE_POWER_POS := Vector2(10.0, 220.0)
+const BADGE_ARMOR_POS := Vector2(230.0, 220.0)
+
+# archonMaker.js:1145 - these four read as a status, not a quantity, so their
+# number is suppressed at exactly 1 ("warded", not "warded x1").
+const SINGLE_VALUE_COUNTERS := ["ward", "enrage", "doom", "stun"]
+
+# archonMaker.js:1146-1173. Drawing order, so a creature's counters always sit
+# in the same reading order however they were acquired.
+const TOKEN_ORDER := [
+	"amber", "damage", "power", "ward", "enrage", "stun", "awakening",
+	"corrosion", "depth", "disruption", "doom", "fuse", "glory", "growth",
+	"ignorance", "knowledge", "scheme", "time", "warrant", "yea", "nay",
+	"wisdom", "hatch", "paint", "trade", "mineralize", "mutation"
+]
+
+# Every node added by set_overlays(), so a second call can clear the first.
+var _overlays: Array[Node] = []
+
+# ---- status ring / filters (ported from keyteki's tailwind.css:511-656) ----
+# keyteki layers ONE ring colour plus an optional CSS filter onto every card.
+# The ring says "you may click this"; the filter says "you may not". Both are
+# driven entirely by fields already on the wire (selectable/selected/
+# unselectable/canPlay/controlled/copying/new), which this client has been
+# receiving and throwing away until now.
+#
+# Ring priority follows the CSS cascade order in tailwind.css, where a later
+# rule of equal specificity wins: new(587) < controlled(590) < copying(593)
+# < selectable(596) < can-play(611) < selected(623). selectable and can-play
+# never collide in practice - Card.jsx only sets can-play when the card is
+# neither selected nor selectable.
+const RING_SELECTED := Color("0f6b38")
+const RING_SELECTABLE := Color("6dd889bf")
+const RING_CAN_PLAY := Color("6dd889cc")
+const RING_COPYING := Color("d8b4fe")
+const RING_CONTROLLED := Color("ffdf14")
+const RING_NEW := Color("0dcaf0")
+
+# How far the ring stands out past the card edge, in final on-screen pixels.
+# TCO uses 2px on a 65px-wide card; ours are wider, so this is scaled to keep
+# the same visual weight rather than looking like a hairline.
+const RING_PX := 3.0
+
+# Greyscale needs a real shader - `modulate` can only tint, never desaturate.
+# One shader covers both filters keyteki uses, since brightness and saturation
+# are all it ever varies.
+const FILTER_SHADER := "
+shader_type canvas_item;
+uniform float saturation = 1.0;
+uniform float brightness = 1.0;
+void fragment() {
+	vec4 c = texture(TEXTURE, UV);
+	float grey = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+	c.rgb = mix(vec3(grey), c.rgb, saturation) * brightness;
+	COLOR = c * COLOR;
+}
+"
+
+# Compiled once for the whole script rather than per card - a few dozen cards
+# rebuilt every render would otherwise recompile this constantly.
+static var _filter_shader: Shader = null
+
+# The ring/badge nodes, cleared the same way _overlays is.
+var _status_nodes: Array[Node] = []
+
+## The server's own identifier for this specific card instance (not the card
+## ID, which just says which KeyForge card it is - two "ancient-bear"s in
+## play have the same card id but different uuids). Empty for decorative
+## uses (the shadow sprite, the action-resolve demo) that never get clicked.
+var card_uuid: String = ""
+
+## Fires when this card is left-clicked, carrying card_uuid straight through -
+## this is the whole click protocol keyteki uses (see
+## GameBoard.jsx: `sendGameMessage('cardClicked', card.uuid)`). Board.gd
+## relays it upward the same way it already does for button_pressed.
+signal clicked(uuid: String)
+
+## Fires on right-click, for the card ability menu keyteki shows on play-area
+## cards in manual mode (Card.js's getMenu / the `menuItemClick` command).
+signal right_clicked(uuid: String)
+
+## Hover in/out, which drive the big card-zoom panel. `card_id` rather than
+## uuid, because zooming only needs to know WHICH card to draw large, not
+## which instance - and a facedown card has no id to show, so it sends "".
+signal hover_started(card_id: String)
+signal hover_ended()
+
+## Set alongside card_uuid so hover_started can say what to zoom. Left empty
+## for facedown cards, which must not reveal themselves on hover.
+var card_id: String = ""
+
+## Set false BEFORE adding to the tree to skip building the hit area
+## entirely. The zoom panel needs this: a 300px card sitting under the
+## pointer would otherwise pick up its own hover events and flicker between
+## showing and hiding forever, and would swallow clicks meant for the board
+## underneath. Checked in _ready, so setting it afterwards does nothing.
+var interactive: bool = true
+
+
+## Click detection needs a real CollisionObject2D - Sprite2D itself never
+## receives mouse input. An Area2D sized to the card's own texture, added as
+## a child, follows this node's position/rotation/scale automatically since
+## it lives in the same Node2D transform hierarchy (this is also why the fan
+## rotation on hand cards "just works" without extra math here).
+func _ready() -> void:
+	if texture == null or not interactive:
+		return
+	var area := Area2D.new()
+	area.input_pickable = true
+	var shape := CollisionShape2D.new()
+	var rect := RectangleShape2D.new()
+	# Sizes in the parent's *local* space, before `scale` is applied - Area2D
+	# inherits this node's scale like any other child, so using the raw
+	# texture size here (not texture size * scale) is correct, not a bug.
+	rect.size = texture.get_size()
+	shape.shape = rect
+	area.add_child(shape)
+	add_child(area)
+	area.input_event.connect(_on_area_input_event)
+	# mouse_entered/exited come free with input_pickable, and drive the zoom
+	# panel. Deliberately NOT gated on card_uuid: a facedown opponent card has
+	# a uuid but must not zoom, while the demo action card has no uuid and
+	# arguably should - card_id is the honest test for "is there art to show".
+	area.mouse_entered.connect(func() -> void:
+		if not card_id.is_empty():
+			hover_started.emit(card_id)
+	)
+	area.mouse_exited.connect(func() -> void:
+		if not card_id.is_empty():
+			hover_ended.emit()
+	)
+
+
+func _on_area_input_event(_viewport: Node, event: InputEvent, _shape_idx: int) -> void:
+	if card_uuid.is_empty():
+		return
+	if not (event is InputEventMouseButton) or not event.pressed:
+		return
+	if event.button_index == MOUSE_BUTTON_LEFT:
+		clicked.emit(card_uuid)
+	elif event.button_index == MOUSE_BUTTON_RIGHT:
+		right_clicked.emit(card_uuid)
+
 
 ## Loads this card's face by its keyteki card id (e.g. "ancient-bear").
 func set_card(card_id: String) -> void:
@@ -102,6 +283,374 @@ func set_display_width(w: float) -> void:
 		# and multiplying it scales x and y together, preserving aspect ratio.
 		# float() avoids integer division truncating the result to 0.
 		scale = Vector2.ONE * (w / float(texture.get_width()))
+
+
+## Draws this card's counters and its power/armor badges, from the card's own
+## wire dictionary. Call after set_card()/set_display_width()/set_exhausted().
+##
+## Faithful to keyteki: it only draws for cards in the play area, because that
+## is the only place keyteki draws them (archonMaker.js:883 gates the whole
+## block on `card.location === 'play area'`). Hand and pile cards stay clean.
+func set_overlays(card_data: Dictionary) -> void:
+	# Rebuild from scratch, so calling this twice does not double-draw. The
+	# board tears every card down each render today, but that is a property of
+	# today's board, not something this should quietly depend on.
+	for node in _overlays:
+		node.queue_free()
+	_overlays.clear()
+
+	if texture == null:
+		return
+	if str(card_data.get("location", "")) != "play area":
+		return
+
+	var tokens: Dictionary = card_data.get("tokens", {}) if card_data.get("tokens") is Dictionary else {}
+
+	# --- the two badges, creatures only (archonMaker.js:884-946) -----------
+	if str(card_data.get("type", "")) == "creature":
+		# The modified-power badge deliberately does NOT fire for power
+		# COUNTERS - those already draw as their own token in the grid, and
+		# showing them twice would double-count. Subtracting them is what
+		# makes this mean "an effect changed power" rather than merely
+		# "power differs from printed".
+		var modified_power: int = _num(card_data.get("modifiedPower"))
+		var total_power: int = modified_power - _num(tokens.get("power"))
+		if modified_power != 0 and total_power != _num(card_data.get("powerPrinted")):
+			_badge("modifiedPower", BADGE_POWER_POS, str(total_power))
+
+		# NOTE the asymmetry, which is keyteki's rather than a bug here: the
+		# badge APPEARS when the card has printed armor, but the number it
+		# shows is the armor COUNTER. That reads oddly (printed-armor 1 with
+		# no counter shows "0") until you know the engine keeps tokens.armor
+		# topped up to the live remaining armor on each state check
+		# (game.js:1452) - so the counter really is the number that matters.
+		if tokens.has("armor") or _num(card_data.get("armorPrinted")) != 0:
+			_badge("armor", BADGE_ARMOR_POS, str(_num(tokens.get("armor"))))
+
+	# --- the counter grid (archonMaker.js:948-1030) ------------------------
+	var counters: Array = _counters_for(card_data)
+	if counters.is_empty():
+		return
+
+	var total: int = counters.size()
+	var grid: Dictionary = _solve_grid(total)
+	var cols: int = grid["cols"]
+	var rows: int = grid["rows"]
+	var token_w: float = grid["width"]
+
+	var centre := Vector2((ART_LEFT + ART_RIGHT) / 2.0, (ART_TOP + ART_BOTTOM) / 2.0)
+	var start_y: float = centre.y - (float(rows - 1) * token_w) / 2.0
+
+	for i in total:
+		var counter: Dictionary = counters[i]
+		@warning_ignore("integer_division")
+		var row: int = i / cols
+		var col: int = i % cols
+		# Each row is centred on its own, so a short trailing row sits under
+		# the middle of the row above rather than hanging off to the left.
+		var in_row: int = mini(cols, total - row * cols)
+		var row_start_x: float = centre.x - (float(in_row - 1) * token_w) / 2.0
+		var pos := Vector2(row_start_x + float(col) * token_w, start_y + float(row) * token_w)
+
+		var tex := _icon(str(counter["name"]))
+		if tex == null:
+			# An unknown counter type costs one glyph, not the whole card.
+			push_warning("Card: no token art for '%s'" % counter["name"])
+			continue
+		# `fade` is a broken ward: keyteki keeps drawing it, dimmed, so you can
+		# see the ward was spent instead of having it silently disappear.
+		var alpha: float = 0.6 if counter["fade"] else 1.0
+		_overlays.append(_canvas_sprite(tex, pos, token_w, alpha))
+
+		if counter["showValue"]:
+			var s: float = token_w / TOKEN_SPRITE_BASE
+			# The 4px/-1px nudge is archonMaker's own optical centring - the
+			# power token's artwork is not centred within its own square.
+			var dx: float = (4.0 if counter["name"] == "power" else -1.0) * s
+			_overlays.append(_canvas_label(str(counter["count"]), pos + Vector2(dx, 0), 50.0 * s))
+
+
+## Applies the selection/playability ring and dimming filter for one card.
+## Call AFTER set_display_width(), since the ring is sized from the card's
+## final on-screen width. Safe to call on hand and pile cards too - unlike
+## set_overlays, these states are not play-area-only.
+func set_status(card_data: Dictionary) -> void:
+	for node in _status_nodes:
+		node.queue_free()
+	_status_nodes.clear()
+	material = null
+	if texture == null:
+		return
+
+	var selected: bool = bool(card_data.get("selected", false))
+	var selectable: bool = bool(card_data.get("selectable", false))
+	var unselectable: bool = bool(card_data.get("unselectable", false))
+	var can_play: bool = bool(card_data.get("canPlay", false))
+	var exhausted: bool = bool(card_data.get("exhausted", false))
+
+	# --- the ring, highest priority first ---------------------------------
+	var ring := Color(0, 0, 0, 0)
+	if selected:
+		ring = RING_SELECTED
+	elif selectable:
+		ring = RING_SELECTABLE
+	elif can_play and not unselectable:
+		ring = RING_CAN_PLAY
+	elif bool(card_data.get("copying", false)):
+		ring = RING_COPYING
+	elif bool(card_data.get("controlled", false)):
+		ring = RING_CONTROLLED
+	elif bool(card_data.get("new", false)):
+		ring = RING_NEW
+	if ring.a > 0.0:
+		_draw_ring(ring)
+
+	# --- the dimming filter -----------------------------------------------
+	# Multiplied together rather than picked, because keyteki stacks them:
+	# an exhausted creature you also cannot select is dimmed twice over.
+	var saturation := 1.0
+	var brightness := 1.0
+	if unselectable:
+		# The strongest signal in the game: "this is not a legal target".
+		saturation = 0.0
+		brightness = 0.7
+	elif not can_play and card_data.has("canPlay") and not selected and not selectable:
+		saturation *= 0.86
+		brightness *= 0.78
+	if exhausted:
+		saturation *= 0.9
+		brightness *= 0.88
+
+	if not is_equal_approx(saturation, 1.0) or not is_equal_approx(brightness, 1.0):
+		if _filter_shader == null:
+			_filter_shader = Shader.new()
+			_filter_shader.code = FILTER_SHADER
+		var mat := ShaderMaterial.new()
+		mat.shader = _filter_shader
+		# Parameters are set AFTER the material is attached, not before, and
+		# this order is load-bearing. Setting them straight after `mat.shader
+		# = ...` silently drops the FIRST one: the shader has only just been
+		# compiled from source and its uniform list is not published yet, so
+		# the first write lands nowhere and the uniform keeps its declared
+		# default. The symptom is maddeningly specific - `brightness` (set
+		# second) worked perfectly while `saturation` (set first) did nothing
+		# at all, which reads like a bug in the shader rather than in the
+		# order of two adjacent lines.
+		material = mat
+		mat.set_shader_parameter("saturation", saturation)
+		mat.set_shader_parameter("brightness", brightness)
+
+	# --- the selected tick ------------------------------------------------
+	if selected:
+		_draw_selected_badge()
+
+
+## The ring is the card's own silhouette, drawn slightly larger and behind it -
+## the same trick board.gd already uses for card drop shadows. Doing it this
+## way means the ring follows the art's rounded corners exactly, which a plain
+## rectangle outline could not.
+func _draw_ring(colour: Color) -> void:
+	var w: float = float(texture.get_width()) * scale.x
+	if w <= 0.0:
+		return
+	var s := Sprite2D.new()
+	s.texture = texture
+	# Relative scale, since this is a child: grow by RING_PX on every side.
+	s.scale = Vector2.ONE * ((w + 2.0 * RING_PX) / w)
+	s.self_modulate = colour
+	# Children normally paint OVER their parent; this puts it underneath so
+	# only the outer few pixels show, reading as an outline.
+	s.show_behind_parent = true
+	add_child(s)
+	_status_nodes.append(s)
+
+
+## keyteki marks a selected card with a small green tick disc in its top-right
+## corner (tailwind.css:629-648) - a second, unmistakable signal beyond the
+## ring, which matters when several cards are ringed at once.
+func _draw_selected_badge() -> void:
+	# TCO's 16px badge inset 4px on a 65px card, expressed in the card art's
+	# own 300-wide space so it scales with everything else here.
+	var badge: float = 16.0 / 65.0 * CANVAS.x
+	var inset: float = 4.0 / 65.0 * CANVAS.x
+	var centre := Vector2(CANVAS.x - inset - badge / 2.0, inset + badge / 2.0)
+
+	var f: float = _canvas_scale()
+	var px: float = badge * f
+	var panel := Panel.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = RING_SELECTED
+	# Half the box's size makes the corners meet - i.e. a circle.
+	style.set_corner_radius_all(int(px / 2.0))
+	style.border_width_bottom = 2
+	style.border_width_top = 2
+	style.border_width_left = 2
+	style.border_width_right = 2
+	style.border_color = Color(1, 1, 1, 0.35)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.size = Vector2(px, px)
+	panel.position = _canvas_to_local(centre) - panel.size / 2.0
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(panel)
+	_status_nodes.append(panel)
+
+	var tick := _canvas_label("✓", centre, badge * 0.72)
+	_status_nodes.append(tick)
+
+
+## One 60px badge plus its centred number - the shape both the modified-power
+## and armor overlays share (archonMaker.js:891-945). `pos` is the badge's
+## TOP-LEFT, matching fabric's default image origin.
+func _badge(icon_name: String, pos: Vector2, value: String) -> void:
+	var tex := _icon(icon_name)
+	if tex == null:
+		return
+	var centre := pos + Vector2(BADGE_W, BADGE_W) / 2.0
+	_overlays.append(_canvas_sprite(tex, centre, BADGE_W, 1.0))
+	_overlays.append(_canvas_label(value, centre, 35.0))
+
+
+## Reads a wire field as a number, treating "absent" and "present but null"
+## the same way.
+##
+## This is not defensive padding - it is required. Dictionary.get(key, default)
+## only falls back when the key is MISSING, and keyteki sends plenty of keys
+## with an explicit JSON null: `powerPrinted` and `armorPrinted` are null on
+## every artifact and upgrade, for instance. Calling int(null) is a hard
+## runtime error in GDScript ("Nonexistent 'int' constructor"), so every
+## numeric field coming off the wire goes through here.
+static func _num(value: Variant) -> int:
+	if value is int:
+		return value
+	if value is float:
+		return int(value)
+	return 0
+
+
+## Flattens a card's tokens into the drawable counter list, in keyteki's own
+## order. Direct port of getCountersForCard (archonMaker.js:1144-1206).
+static func _counters_for(card_data: Dictionary) -> Array:
+	var out: Array = []
+	var tokens: Dictionary = card_data.get("tokens", {}) if card_data.get("tokens") is Dictionary else {}
+	for key: String in tokens.keys():
+		# armor is skipped here because it has its own dedicated badge.
+		if key == "armor":
+			continue
+		var count: int = _num(tokens[key])
+		out.append({
+			"name": key,
+			"count": count,
+			"fade": key == "ward" and bool(card_data.get("wardBroken", false)),
+			"showValue": count > 1 or not (key in SINGLE_VALUE_COUNTERS)
+		})
+
+	# Counters on an attached upgrade roll UP into the host creature's grid
+	# rather than drawing on the upgrade itself - which is right, because in
+	# play an upgrade is mostly hidden behind the creature wearing it.
+	var upgrades: Array = card_data.get("upgrades", []) if card_data.get("upgrades") is Array else []
+	for upgrade: Dictionary in upgrades:
+		out.append_array(_counters_for(upgrade))
+
+	out = out.filter(func(c: Dictionary) -> bool: return c["count"] >= 0)
+	# Unknown names land at -1 and therefore sort first, exactly as the JS
+	# comparator `order.indexOf(a) - order.indexOf(b)` does.
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return TOKEN_ORDER.find(a["name"]) < TOKEN_ORDER.find(b["name"])
+	)
+
+	# pseudoDamage is damage about to land (mid-prompt): drawn faded, and
+	# always first, so it reads as pending rather than already dealt.
+	var pseudo: int = _num(card_data.get("pseudoDamage"))
+	if pseudo != 0:
+		out.push_front({"name": "damage", "count": pseudo, "fade": true, "showValue": true})
+
+	return out
+
+
+## Picks the (cols, rows) that lets `total` tokens draw as large as possible
+## inside the art box, capped at PREFERRED_TOKEN_W. Ties go to fewer rows,
+## then fewer columns, for the most compact arrangement.
+## Port of archonMaker.js:968-987.
+static func _solve_grid(total: int) -> Dictionary:
+	var art_w: float = ART_RIGHT - ART_LEFT
+	var art_h: float = ART_BOTTOM - ART_TOP
+	var best_cols: int = 1
+	var best_rows: int = total
+	var best_w: float = -INF
+	for c in range(1, total + 1):
+		var r: int = ceili(float(total) / float(c))
+		var tw: float = minf(PREFERRED_TOKEN_W, minf(art_w / float(c), art_h / float(r)))
+		if tw > best_w or (is_equal_approx(tw, best_w) and (r < best_rows or (r == best_rows and c < best_cols))):
+			best_cols = c
+			best_rows = r
+			best_w = tw
+	return {"cols": best_cols, "rows": best_rows, "width": best_w}
+
+
+## Places a sprite by its CENTRE, in the card art's own 300x420 coordinates.
+## Converting through the real texture size rather than assuming 300x420 keeps
+## this correct if a card's art ever ships at a different resolution.
+func _canvas_sprite(tex: Texture2D, canvas_pos: Vector2, canvas_w: float, alpha: float) -> Sprite2D:
+	var s := Sprite2D.new()
+	s.texture = tex
+	s.position = _canvas_to_local(canvas_pos)
+	s.scale = Vector2.ONE * ((canvas_w * _canvas_scale()) / float(tex.get_width()))
+	s.modulate = Color(1, 1, 1, alpha)
+	add_child(s)
+	return s
+
+
+## A number centred on `canvas_pos`, styled like keyteki's token text: near
+## white with a heavy black outline, so it stays readable over any art
+## (archonMaker.js:726-738 - fill #fdfbfa, black stroke, paintFirst stroke).
+func _canvas_label(text: String, canvas_pos: Vector2, canvas_font_size: float) -> Label:
+	var f: float = _canvas_scale()
+	var size_px: float = canvas_font_size * f
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", maxi(1, int(round(size_px))))
+	l.add_theme_color_override("font_color", Color(0.992, 0.984, 0.980))
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", maxi(2, int(round(size_px * 0.10))))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	# Without this a Control swallows the click before the Area2D below ever
+	# sees it, which would silently break card clicking.
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.size = Vector2(size_px * 4.0, size_px * 1.6)
+	l.position = _canvas_to_local(canvas_pos) - l.size / 2.0
+	add_child(l)
+	return l
+
+
+## Card-art coordinates -> this sprite's local space. Sprite2D is centred on
+## its position by default, so local (0,0) is the middle of the card while the
+## art's own origin is its top-left corner - hence the half-size shift.
+func _canvas_to_local(canvas_pos: Vector2) -> Vector2:
+	var tex_size := Vector2(texture.get_size())
+	return (canvas_pos / CANVAS - Vector2(0.5, 0.5)) * tex_size
+
+
+## How many texture pixels one art-space unit is worth (1.0 for the usual
+## 300px-wide art).
+func _canvas_scale() -> float:
+	return float(texture.get_width()) / CANVAS.x
+
+
+## Token/badge art, cached. Deliberately NOT _load_texture: that rounds
+## corners, which would clip a circular counter's edge.
+func _icon(icon_name: String) -> Texture2D:
+	var path := ui_icon_dir.path_join(icon_name + ".png")
+	if _icon_cache.has(path):
+		return _icon_cache[path]
+	if not FileAccess.file_exists(path):
+		return null
+	var image := Image.load_from_file(path)
+	if image == null:
+		return null
+	var tex := ImageTexture.create_from_image(image)
+	_icon_cache[path] = tex
+	return tex
 
 
 # `static func` can be called without an instance, and can only touch other

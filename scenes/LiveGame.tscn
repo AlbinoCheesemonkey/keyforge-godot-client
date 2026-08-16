@@ -5,6 +5,7 @@
 
 [node name="LiveGame" type="Node"]
 script = ExtResource("1")
+spectate = false
 
 [node name="LoginRequest" type="HTTPRequest" parent="."]
 

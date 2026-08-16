@@ -1,10 +1,32 @@
 [gd_scene format=3 uid="uid://c5cd8tn44rbbw"]
 
 [ext_resource type="Script" uid="uid://df5ktml03mt22" path="res://scripts/board.gd" id="1_hs2ul"]
-[ext_resource type="PackedScene" uid="uid://bwy15ljebemc4" path="res://scenes/Card.tscn" id="2_hs2ul"]
 
 [node name="Board" type="Node2D" unique_id=658741699]
 script = ExtResource("1_hs2ul")
 
-[node name="Card" parent="." unique_id=1415289846 instance=ExtResource("2_hs2ul")]
-position = Vector2(-1, -1.1193085)
+[node name="Zones" type="Node2D" parent="." unique_id=641318943]
+
+[node name="OppHand" type="Marker2D" parent="Zones" unique_id=1822474266]
+unique_name_in_owner = true
+position = Vector2(665, 100)
+
+[node name="OppArtifact" type="Marker2D" parent="Zones" unique_id=1516409688]
+unique_name_in_owner = true
+position = Vector2(40, 190)
+
+[node name="OppCreature" type="Marker2D" parent="Zones" unique_id=699140923]
+unique_name_in_owner = true
+position = Vector2(665, 362)
+
+[node name="MyCreature" type="Marker2D" parent="Zones" unique_id=1710349062]
+unique_name_in_owner = true
+position = Vector2(665, 538)
+
+[node name="MyArtifact" type="Marker2D" parent="Zones" unique_id=528344779]
+unique_name_in_owner = true
+position = Vector2(1455, 739)
+
+[node name="MyHand" type="Marker2D" parent="Zones" unique_id=1579253164]
+unique_name_in_owner = true
+position = Vector2(665, 779)

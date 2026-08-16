@@ -11,8 +11,12 @@ config_version=5
 [application]
 
 config/name="KeyForge Godot Client"
-run/main_scene="res://scenes/Main.tscn"
+run/main_scene="res://scenes/LiveGame.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
+
+[audio]
+
+buses/default_bus_layout="uid://8wo3jgujn0yw"
 
 [autoload]
 

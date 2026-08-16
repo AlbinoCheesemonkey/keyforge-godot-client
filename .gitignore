@@ -12,3 +12,9 @@ godot-client-notes/
 # local keyteki checkout instead of being committed - keyteki does the same
 # (it ships no card images in git; they arrive via `npm run fetchdata`).
 assets/cards/
+
+# Downloaded audio pack (215MB) and its macOS archive cruft. Sound assets are
+# licensed material and far too big for git - keep them local, same reasoning
+# as assets/cards/.
+Sound FX Starter Pack Vol. 1/
+__MACOSX/

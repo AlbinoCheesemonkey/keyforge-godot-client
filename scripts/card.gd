@@ -825,12 +825,25 @@ func set_hovered(on: bool) -> void:
 ## was mid-hover would otherwise have its lifted position captured as the new
 ## base by the movement tween, and the lift would become permanent.
 func clear_hover() -> void:
+	_abandon_hover(true)
+
+
+## Stops a hover and forgets its remembered base, optionally putting the card
+## back where the hover found it.
+##
+## The two callers want opposite things from the same bookkeeping. A re-render
+## must RESTORE first, or the movement tween would read a lifted position as
+## the point to animate from and bake the offset in permanently. A drag must
+## NOT restore, because the pointer is about to own the position anyway - but
+## it must still forget the base, or the next hover would animate from a
+## position recorded before the drag moved the card.
+func _abandon_hover(restore: bool) -> void:
 	if _hover_tween and _hover_tween.is_valid():
 		_hover_tween.kill()
-	if _hover_captured:
+	if _hover_captured and restore:
 		position = _hover_base_pos
 		scale = _hover_base_scale
-		_hover_captured = false
+	_hover_captured = false
 
 
 ## Raises this card while it is being dragged, and puts it back on drop.
@@ -842,9 +855,7 @@ func clear_hover() -> void:
 ## position recorded before the drag moved the card.
 func set_dragging(on: bool) -> void:
 	if on:
-		if _hover_tween and _hover_tween.is_valid():
-			_hover_tween.kill()
-		_hover_captured = false
+		_abandon_hover(false)
 	z_index = DRAG_Z if on else 0
 
 

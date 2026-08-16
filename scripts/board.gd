@@ -55,14 +55,6 @@ const CardScene := preload("res://scenes/Card.tscn")
 ## perspective player instead. See _identify_players for the full rule.
 var perspective_username: String = ""
 
-## DEMO ONLY - not driven by any fixture. Set to a card id (e.g. "urchin") to
-## preview how a played action card should look: large, centred on the table,
-## in view of both players, before it moves to discard. There is no real data
-## to drive this from yet - keyteki's wire format has no "being played" pile
-## (server/game/player.js), that location only exists as a diff mid-game - so
-## this exists purely to judge the size/position now, ahead of animation work
-## actually spawning one when a real "play" diff arrives.
-@export var demo_resolving_action_id: String = ""
 
 ## Fires when a prompt button is actually clicked (currently only the
 ## icon-style buttons - see _build_prompt). Carries the raw button dict
@@ -77,8 +69,6 @@ signal button_pressed(button: Dictionary)
 ## server works out from game state what a click on that uuid should do.
 signal card_clicked(uuid: String)
 
-## Right-click on a card, for its ability menu (keyteki's `menuItemClick`).
-signal card_right_clicked(uuid: String)
 
 ## Fires when a card menu entry is chosen. Carries the card's uuid and the
 ## raw menu-item dict, which is exactly what keyteki's menuItemClick expects.
@@ -661,8 +651,6 @@ func render(state: Dictionary) -> void:
 			%MyBand.position.y + BAND_ICON_Y_OFFSET, not hide_decks,
 			me_hand_right, me_pile_left)
 
-	if not demo_resolving_action_id.is_empty():
-		_build_resolving_action(demo_resolving_action_id)
 	_detect_played_action(state)
 
 	# TCO's right column carries the token card, prophecies and tide card at
@@ -1315,16 +1303,6 @@ func _build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_but
 	var bt := _label("Decklist", 12, C_TEXT, Vector2(x, by + 6))
 	bt.size = Vector2(bw, 16)
 	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-
-
-## DEMO ONLY - see demo_resolving_action_id. Draws one card, large, centred on
-## the table where both players can read it - the physical convention for a
-## played action card while it resolves, before it moves to discard. A soft
-## gold glow behind it is the only embellishment: the point is that nothing
-## else on the table should be competing for attention with it.
-func _build_resolving_action(card_id: String) -> void:
-	var center: Vector2 = %ActionResolve.position
-	_card(card_id, center, ACTION_RESOLVE_W)
 
 
 ## Shows one card large, floating over the top-right of the table, while the
@@ -2012,8 +1990,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		# face-down guard below refused to make one. Grant it now, once.
 		if card_id is String and card.card_id.is_empty():
 			card.card_id = card_id
-		card.set_meta("in_hand", false)
-		card.reset_hit_area()
+		_reset_card_state(card)
 		_claimed[uuid] = true
 		return card
 
@@ -2022,7 +1999,6 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		card.card_uuid = uuid
 		card.clicked.connect(func(u: String) -> void: card_clicked.emit(u))
 		card.right_clicked.connect(func(u: String) -> void:
-			card_right_clicked.emit(u)
 			# Opening the menu is the board's own business - the signal above
 			# is for anything else that wants to know. A card with no `menu`
 			# (the normal case outside manual mode) opens nothing.
@@ -2048,8 +2024,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 	# card played out of the hand would otherwise keep a stale "draggable" flag
 	# for the rest of the game. _build_hand_row sets it back to true for the
 	# cards that really are in your hand.
-	card.set_meta("in_hand", false)
-	card.reset_hit_area()
+	_reset_card_state(card)
 
 	# Physical cards sit above the mat and cast a shadow - the same sprite in
 	# black, nudged. `self_modulate` tints only that node; `modulate` would
@@ -2658,3 +2633,15 @@ func play_card_at(uuid: String, x: float, card_type: String) -> void:
 	if card_type == "creature":
 		_pending_flank = flank_for(x)
 	play_card(uuid)
+
+
+## Clears the per-render facts a card carries, on every card, every render.
+##
+## Card nodes are POOLED - they outlive the render that built them - so
+## anything true of a card only while it sits in a particular place has to be
+## wiped and re-established rather than set once. Every bug of the form "a
+## played card still behaves as though it were in my hand" came from a fact
+## that was set at creation and never cleared.
+func _reset_card_state(card: Node2D) -> void:
+	card.set_meta("in_hand", false)
+	card.reset_hit_area()

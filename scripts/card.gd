@@ -374,7 +374,16 @@ func set_overlays(card_data: Dictionary) -> void:
 ## Call AFTER set_display_width(), since the ring is sized from the card's
 ## final on-screen width. Safe to call on hand and pile cards too - unlike
 ## set_overlays, these states are not play-area-only.
-func set_status(card_data: Dictionary) -> void:
+## `mine` says whether this card belongs to the player looking at the screen.
+## It gates ONLY the "you cannot play this" dim: canPlay means "the viewer can
+## play this right now", so it is false on every opponent card by definition -
+## which is a statement about whose turn it is, not about the card. Dimming on
+## it greys out the entire opposing board permanently.
+##
+## The `unselectable` dim is deliberately NOT gated: "not a legal target" is
+## true of anyone's card during a selection prompt, and should show on both
+## sides of the table.
+func set_status(card_data: Dictionary, mine: bool = true) -> void:
 	for node in _status_nodes:
 		node.queue_free()
 	_status_nodes.clear()
@@ -386,7 +395,6 @@ func set_status(card_data: Dictionary) -> void:
 	var selectable: bool = bool(card_data.get("selectable", false))
 	var unselectable: bool = bool(card_data.get("unselectable", false))
 	var can_play: bool = bool(card_data.get("canPlay", false))
-	var exhausted: bool = bool(card_data.get("exhausted", false))
 
 	# --- the ring, highest priority first ---------------------------------
 	var ring := Color(0, 0, 0, 0)
@@ -406,20 +414,21 @@ func set_status(card_data: Dictionary) -> void:
 		_draw_ring(ring)
 
 	# --- the dimming filter -----------------------------------------------
-	# Multiplied together rather than picked, because keyteki stacks them:
-	# an exhausted creature you also cannot select is dimmed twice over.
+	# Only two things dim a card, and NEITHER of them is exhaustion. keyteki's
+	# .card-image.exhausted (tailwind.css:481) is rotation and nothing else -
+	# no filter, no opacity - so an exhausted card here is turned sideways and
+	# left at full brightness. Dimming it as well was an invention of this
+	# client, and it read as "this card is disabled" on a board where half the
+	# creatures are legitimately spent.
 	var saturation := 1.0
 	var brightness := 1.0
 	if unselectable:
 		# The strongest signal in the game: "this is not a legal target".
 		saturation = 0.0
 		brightness = 0.7
-	elif not can_play and card_data.has("canPlay") and not selected and not selectable:
+	elif mine and not can_play and card_data.has("canPlay") and not selected and not selectable:
 		saturation *= 0.86
 		brightness *= 0.78
-	if exhausted:
-		saturation *= 0.9
-		brightness *= 0.88
 
 	if not is_equal_approx(saturation, 1.0) or not is_equal_approx(brightness, 1.0):
 		if _filter_shader == null:
@@ -723,3 +732,25 @@ static func _round_corners(image: Image, radius: int) -> void:
 						var c2 := image.get_pixel(x, y)
 						c2.a = float(r) - dist  # 1px feather
 						image.set_pixel(x, y, c2)
+
+
+## Plays one of the animations authored on the AnimationPlayer in Card.tscn.
+##
+## This is the seam between the two halves of the animation work. Motion
+## BETWEEN zones stays in board.gd as tweens, because a card's destination is
+## computed from a board that changes every turn and cannot be keyframed. What
+## a card does IN PLACE - flashing when damaged, and later flipping, dying,
+## readying - is a fixed motion on a single known object, so it is authored
+## visually on a timeline instead, and board.gd only has to name it.
+##
+## Deliberately forgiving: an unknown animation name, or a Card built before
+## the AnimationPlayer existed, does nothing rather than erroring. These are
+## decorative, and a missing flourish must never break a render.
+func play_effect(anim: StringName) -> void:
+	var player := get_node_or_null("AnimationPlayer") as AnimationPlayer
+	if player == null or not player.has_animation(anim):
+		return
+	# stop() first so a re-trigger restarts from the top; play() alone would
+	# carry on from wherever an interrupted run had got to.
+	player.stop()
+	player.play(anim)

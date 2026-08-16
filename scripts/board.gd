@@ -307,6 +307,21 @@ var _zoom_layer: Node2D = null
 var _log_layer: Node2D = null
 var _last_state: Dictionary = {}
 
+## The player's preferred order for their own hand, as a list of card uuids.
+##
+## Purely a VIEW preference. The server owns the real hand array and will keep
+## sending it in its own order, so this cannot be a mutation of the state - it
+## is a sort applied on the way to the screen, re-applied on every render.
+## Reordering your hand is not a game action and keyteki is never told about it,
+## exactly like physically fanning your cards differently at a table.
+var _hand_order: Array = []
+
+## Where each of your hand cards ended up on screen this render, in display
+## order: [{uuid, x}, ...]. reorder_hand needs somewhere to compare a dropped
+## card's x against, and the laid-out positions are already computed here -
+## recomputing the fan a second time would be the only alternative.
+var _hand_slots: Array = []
+
 ## Pile popup and card-menu overlays. Same reasoning as the two above: driven
 ## by clicks rather than gamestates, so they must survive a re-render.
 var _pile_layer: Node2D = null
@@ -356,6 +371,19 @@ var _claimed: Dictionary = {}
 ## can cancel the first one rather than have two tweens fight over the same
 ## position property.
 var _card_tweens: Dictionary = {}
+
+## Damage per uuid as of the PREVIOUS render, and as of the one in progress.
+##
+## A gamestate says what is true now, never what just happened - a card simply
+## arrives carrying 3 damage, with nothing to say whether it had 3 last turn or
+## just took all three. Comparing against the previous render is what turns
+## state into an EVENT, and an event is the only thing worth animating.
+##
+## Deliberately keyed on uuid rather than position: a card that took damage and
+## moved in the same update is still the same card, and must flash rather than
+## be mistaken for a stranger.
+var _prev_damage: Dictionary = {}
+var _damage_now: Dictionary = {}
 
 ## True only while render() is running. Cards built outside a render - the
 ## hover zoom, pile popups, the reference pane - must never enter the pool:
@@ -490,6 +518,21 @@ func _sync_shadow(card: Node2D) -> void:
 ## L toggles the game log. _unhandled_input only sees events nothing else
 ## consumed, so this cannot steal a keystroke from a prompt's text field.
 func _unhandled_input(event: InputEvent) -> void:
+	# A click anywhere else dismisses the zoom.
+	#
+	# The exception - a RIGHT-click that lands on a card - matters more than it
+	# looks. Physics picking runs AFTER _unhandled_input, so without it a
+	# right-click on a card would be closed here and then re-opened a moment
+	# later by that card's own handler, and right-click-again-to-close would
+	# never work. Asking the physics space what is under the cursor is the same
+	# technique my_hand.gd uses to decide what it may drag.
+	if event is InputEventMouseButton and event.pressed:
+		if _zoom_layer != null:
+			var on_card: bool = _card_under_mouse() != null
+			var is_right: bool = event.button_index == MOUSE_BUTTON_RIGHT
+			if not (is_right and on_card):
+				hide_zoom()
+		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	if event.keycode == KEY_L:
@@ -499,6 +542,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		# try first.
 		hide_card_menu()
 		hide_pile()
+		hide_zoom()
 
 
 # _ready() is a Godot lifecycle callback: it fires once, automatically, after
@@ -520,6 +564,11 @@ func _ready() -> void:
 	# overlay up - otherwise it can only ever be toggled by hand with L.
 	if not OS.get_environment("BOARD_SHOW_LOG").is_empty():
 		show_log = true
+	# Same override for the animation preview's second state, so the pair can
+	# be driven from a command line as well as from the Inspector.
+	var env_fixture_b := OS.get_environment("BOARD_FIXTURE_B")
+	if not env_fixture_b.is_empty():
+		fixture_b_path = env_fixture_b
 
 	var state := _load_fixture()
 	# Bail out quietly if loading failed - _load_fixture already reported why.
@@ -528,11 +577,17 @@ func _ready() -> void:
 
 	render(state)
 
+	# Animation preview: if a second fixture is configured, alternate between
+	# the two forever so the transitions can actually be watched.
+	if not fixture_b_path.is_empty():
+		_run_fixture_loop(state)
+
 func render(state: Dictionary) -> void:
 	# Open the pooling window: from here until the sweep at the bottom, every
 	# card built by _card() is a board card and may be reused across renders.
 	_pooling = true
 	_claimed.clear()
+	_damage_now.clear()
 	_clear()
 	_identify_players(state)
 
@@ -555,8 +610,8 @@ func render(state: Dictionary) -> void:
 	var opp_pile_left := _build_band(_opp, %OppBand.position.y)
 	var me_pile_left := _build_band(_me, %MyBand.position.y)
 
-	_build_play_rows(_opp, %OppCreature.position, %OppArtifact.position)
-	_build_play_rows(_me, %MyCreature.position, %MyArtifact.position)
+	_build_play_rows(_opp, %OppCreature.position, %OppArtifact.position, false)
+	_build_play_rows(_me, %MyCreature.position, %MyArtifact.position, true)
 	# Both return where that hand actually ends, so deck info (below) knows
 	# its real left-hand boundary for each player.
 	var opp_hand_right := _build_hand_row(_opp, %OppHand.position, false)
@@ -598,12 +653,19 @@ func render(state: Dictionary) -> void:
 	# above built is already excluded, and free the cards that really left.
 	_pooling = false
 	_sweep_unclaimed_cards()
+	# This render's damage becomes the baseline the NEXT one compares against.
+	# Done after the sweep so a card that left the board takes its entry with
+	# it, and cannot flash on some later render if the same uuid reappears.
+	_prev_damage = _damage_now.duplicate()
 
 	_maybe_screenshot()
 
 # ---- data ------------------------------------------------------------------
 
-func _load_fixture() -> Dictionary:
+func _load_fixture(path: String = "") -> Dictionary:
+	# Defaults to this Board's own fixture_path; the animation preview passes
+	# its second fixture in explicitly.
+	var fixture_path := path if not path.is_empty() else self.fixture_path
 	# FileAccess.open returns null on failure rather than throwing - GDScript
 	# has no exceptions, so checking return values is the norm.
 	var file := FileAccess.open(fixture_path, FileAccess.READ)
@@ -899,6 +961,10 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("hand", [])
 	if cards.is_empty():
 		return at.x
+	# Only YOUR hand reorders - the opponent's is theirs, and face-down anyway.
+	if face_up:
+		cards = _sorted_hand(cards)
+		_hand_slots.clear()
 	var w: float = CARD_W_HAND if face_up else CARD_W_OPP_HAND
 	var count: int = cards.size()
 	# Total arc grows with the card count but is capped, so a big hand gets
@@ -938,9 +1004,14 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 		# Status applies to the hand as well as the table: canPlay is how the
 		# server says "you could play this right now", and selectable/
 		# unselectable matter whenever a prompt is targeting cards in hand.
-		hand_card.set_status(cards[i])
+		hand_card.set_status(cards[i], face_up)
+		# my_hand.gd reads this to decide what may be dragged. face_up is true
+		# only for your own hand, so it doubles as "these are yours to hold".
+		hand_card.set_meta("in_hand", face_up)
 		# w/2 ignores the extra width rotation adds - close enough, since a
 		# gap gets added on top of this at the call site anyway.
+		if face_up:
+			_hand_slots.append({"uuid": str(cards[i].get("uuid", "")), "x": pos.x})
 		rightmost = maxf(rightmost, pos.x + w / 2.0)
 
 	return rightmost
@@ -953,7 +1024,8 @@ func _build_hand_row(player: Dictionary, at: Vector2, face_up: bool) -> float:
 ## sit behind it, closer to their owner. Each card carries a `type` field, which
 ## is the only thing distinguishing them. keyteki's own client groups the same
 ## way - see client/Components/GameBoard/PlayerBoard.jsx.
-func _build_play_rows(player: Dictionary, creature_at: Vector2, artifact_at: Vector2) -> void:
+func _build_play_rows(player: Dictionary, creature_at: Vector2, artifact_at: Vector2,
+		mine: bool = true) -> void:
 	var cards: Array = (player.get("cardPiles", {}) as Dictionary).get("cardsInPlay", [])
 	var creatures: Array = []
 	var artifacts: Array = []
@@ -969,8 +1041,8 @@ func _build_play_rows(player: Dictionary, creature_at: Vector2, artifact_at: Vec
 	# The battleline is centred; artifacts are left-aligned so the two rows do
 	# not compete for the eye, and so a long artifact row grows away from the
 	# hand rather than toward it.
-	_build_play_row(creatures, creature_at, true)
-	_build_play_row(artifacts, artifact_at, false)
+	_build_play_row(creatures, creature_at, true, mine)
+	_build_play_row(artifacts, artifact_at, false, mine)
 
 
 ## One row of cards in play. `at` is the row's ANCHOR, and `centred` decides
@@ -978,7 +1050,7 @@ func _build_play_rows(player: Dictionary, creature_at: Vector2, artifact_at: Vec
 ## false treats `at.x` as the row's left edge (the artifact rows). Both read
 ## `at.y` as the row's vertical position. The anchors are the Marker2D nodes
 ## in Board.tscn, so all of this is draggable in the editor.
-func _build_play_row(cards: Array, at: Vector2, centred: bool) -> void:
+func _build_play_row(cards: Array, at: Vector2, centred: bool, mine: bool = true) -> void:
 	if cards.is_empty():
 		return
 	# Cards SHRINK to fit their row rather than overlapping. The clamp is what
@@ -1032,7 +1104,7 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool) -> void:
 			nudge = TAUNT_NUDGE * (card_w / CARD_W_BOARD)
 			if at.y >= %Divider.position.y:
 				nudge = -nudge
-		_card_with_upgrades(cards[i], Vector2(x, at.y + nudge), card_w)
+		_card_with_upgrades(cards[i], Vector2(x, at.y + nudge), card_w, mine)
 		x += widths[i] / 2.0 + gap
 
 
@@ -1051,7 +1123,8 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool) -> void:
 ## shunting the creature off its row.
 ## `width` is the row's computed card width - see _build_play_row, which
 ## shrinks cards to fit rather than letting them overlap.
-func _card_with_upgrades(card_data: Dictionary, pos: Vector2, width: float = CARD_W_BOARD) -> void:
+func _card_with_upgrades(card_data: Dictionary, pos: Vector2, width: float = CARD_W_BOARD,
+		mine: bool = true) -> void:
 	var upgrades: Array = card_data.get("upgrades", []) if card_data.get("upgrades") is Array else []
 	var exhausted: bool = card_data.get("exhausted", false)
 	if upgrades.is_empty():
@@ -1060,7 +1133,8 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2, width: float = CAR
 		# see card.gd's set_overlays. Passing the whole dict rather than just
 		# the tokens because the badges also need type/modifiedPower/armor.
 		solo.set_overlays(card_data)
-		solo.set_status(card_data)
+		solo.set_status(card_data, mine)
+		_note_damage(solo, card_data)
 		_cards_by_uuid[str(card_data.get("uuid", ""))] = card_data
 		return
 
@@ -1083,7 +1157,8 @@ func _card_with_upgrades(card_data: Dictionary, pos: Vector2, width: float = CAR
 	# recurses into `upgrades`, matching keyteki, which rolls them up rather
 	# than drawing them on a sub-card that is mostly hidden anyway.
 	host.set_overlays(card_data)
-	host.set_status(card_data)
+	host.set_status(card_data, mine)
+	_note_damage(host, card_data)
 	_cards_by_uuid[str(card_data.get("uuid", ""))] = card_data
 
 
@@ -1158,10 +1233,26 @@ func _build_resolving_action(card_id: String) -> void:
 ## hover, which fires far more often than gamestates arrive, so rebuilding
 ## the whole board for it would be absurd. It lives in its own node that
 ## render()'s _clear() does not touch.
+## Right-clicking a card opens the zoom; right-clicking the SAME card again
+## closes it, and right-clicking a different one swaps to it.
+func toggle_zoom(card_id: String) -> void:
+	if card_id.is_empty():
+		return
+	if _zoom_layer != null and _zoom_card_id == card_id:
+		hide_zoom()
+		return
+	show_zoom(card_id)
+
+
+## Which card the zoom is currently showing, so toggle_zoom can tell "close
+## this" from "swap to that". Empty whenever nothing is zoomed.
+var _zoom_card_id: String = ""
+
 func show_zoom(card_id: String) -> void:
 	hide_zoom()
 	if card_id.is_empty():
 		return
+	_zoom_card_id = card_id
 	_zoom_layer = Node2D.new()
 	# Drawn last => painted over everything else, which is what "floating
 	# above the table" means when there is no z-index in play.
@@ -1180,6 +1271,7 @@ func show_zoom(card_id: String) -> void:
 
 
 func hide_zoom() -> void:
+	_zoom_card_id = ""
 	if _zoom_layer != null:
 		_zoom_layer.queue_free()
 		_zoom_layer = null
@@ -1745,8 +1837,7 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 		# face-down guard below refused to make one. Grant it now, once.
 		if card_id is String and card.card_id.is_empty():
 			card.card_id = card_id
-			card.hover_started.connect(show_zoom)
-			card.hover_ended.connect(hide_zoom)
+		card.set_meta("in_hand", false)
 		_claimed[uuid] = true
 		return card
 
@@ -1761,16 +1852,27 @@ func _card(card_id: Variant, pos: Vector2, width: float, exhausted: bool = false
 			# (the normal case outside manual mode) opens nothing.
 			if _cards_by_uuid.has(u):
 				show_card_menu(_cards_by_uuid[u], get_global_mouse_position())
+			# Right-click is ALSO the zoom gesture, so the two share one
+			# button: a card carrying a menu (manual mode only) opens that,
+			# and every other card - which is all of them in normal play -
+			# zooms instead. Checked by whether a menu actually opened rather
+			# than by re-testing the data, so there is one rule, not two.
+			if _menu_layer == null:
+				toggle_zoom(card.card_id)
 		)
 	# Hover is keyed on the card ID, not the uuid, so a face-DOWN card never
 	# zooms - it has no id to reveal. That is the whole guard against showing
 	# an opponent's hand.
 	if card_id is String:
 		card.card_id = card_id
-		card.hover_started.connect(show_zoom)
-		card.hover_ended.connect(hide_zoom)
 
 	add_child(card)
+
+	# Cleared for every card, every render. Pooled nodes outlive a render, so a
+	# card played out of the hand would otherwise keep a stale "draggable" flag
+	# for the rest of the game. _build_hand_row sets it back to true for the
+	# cards that really are in your hand.
+	card.set_meta("in_hand", false)
 
 	# Physical cards sit above the mat and cast a shadow - the same sprite in
 	# black, nudged. `self_modulate` tints only that node; `modulate` would
@@ -1943,3 +2045,123 @@ func _maybe_screenshot() -> void:
 	var image := get_viewport().get_texture().get_image()
 	print("[Board] screenshot saved to %s (err=%d)" % [out, image.save_png(out)])
 	get_tree().quit()
+
+
+## Fires the card's "damaged" flash when its damage has gone UP since the last
+## render, and records the new value for next time.
+##
+## Three conditions, each load-bearing:
+##  - only on an INCREASE, so healing or armor absorbing a hit stays quiet
+##  - only when a previous value exists, so a creature that walks onto the
+##    board already damaged does not flash on arrival - it did not just get hit
+##  - only for cards with a uuid, since that is the identity the comparison
+##    is keyed on
+func _note_damage(card: Node2D, card_data: Dictionary) -> void:
+	var uuid := str(card_data.get("uuid", ""))
+	if uuid.is_empty():
+		return
+	var tokens: Dictionary = card_data.get("tokens", {}) if card_data.get("tokens") is Dictionary else {}
+	var dmg := int(tokens.get("damage", 0))
+	_damage_now[uuid] = dmg
+	if _prev_damage.has(uuid) and dmg > int(_prev_damage[uuid]):
+		card.play_effect(&"damaged")
+
+
+# ---- animation preview -------------------------------------------------------
+# A fixture is ONE state, and animation is entirely about the transition
+# between two - so no single fixture can exercise any of it. Every fixture in
+# this project could render perfectly with the animation path fully broken.
+#
+# Setting fixture_b_path makes the board alternate between its normal fixture
+# and that second one, forever, which turns "does this animate?" into something
+# you can simply look at. Generate a matching pair with
+# godot-client-notes/make-anim-fixtures.py - the uuids have to be shared
+# between the two states or nothing is reused and nothing animates.
+
+## Second state to alternate with. Empty disables the preview entirely, which
+## is why an ordinary single-fixture run is unaffected.
+@export_file("*.json") var fixture_b_path: String = ""
+
+## How long each state is held before swapping. Wants to be comfortably longer
+## than anim_move_time or the next swap interrupts the slide it is meant to show.
+@export var fixture_swap_seconds: float = 1.5
+
+func _run_fixture_loop(state_a: Dictionary) -> void:
+	var state_b := _load_fixture(fixture_b_path)
+	if state_b.is_empty():
+		return
+	var states: Array[Dictionary] = [state_a, state_b]
+	var i := 0
+	# A SceneTreeTimer rather than a Timer node: a Timer would be a child of
+	# this board, and _clear() frees every child it did not get from the scene
+	# file - so the loop would destroy its own clock on the first swap.
+	# is_inside_tree() ends the loop when the scene goes away, instead of
+	# awaiting against a tree that no longer exists.
+	while is_inside_tree():
+		await get_tree().create_timer(maxf(0.2, fixture_swap_seconds)).timeout
+		if not is_inside_tree():
+			return
+		i = (i + 1) % states.size()
+		render(states[i])
+
+
+## The card under the mouse right now, or null. Point-queries the physics space
+## for the Area2D card.gd builds as a child of each card, so the answer comes
+## from the same hit shapes clicking already uses rather than from re-deriving
+## card rectangles here.
+func _card_under_mouse() -> Node:
+	var params := PhysicsPointQueryParameters2D.new()
+	params.position = get_global_mouse_position()
+	params.collide_with_areas = true
+	var hits := get_world_2d().direct_space_state.intersect_point(params)
+	if hits.is_empty():
+		return null
+	return (hits[0]["collider"] as Node).get_parent()
+
+
+## Applies the player's preferred hand order on the way to the screen.
+##
+## Cards the player has never moved keep the server's order, and a card that is
+## not in _hand_order yet - one just drawn - goes to the RIGHT-HAND END, which
+## is where a real player puts a card they have just picked up.
+func _sorted_hand(cards: Array) -> Array:
+	if _hand_order.is_empty():
+		return cards
+	var known: Array = []
+	var unknown: Array = []
+	for c: Dictionary in cards:
+		if _hand_order.has(str(c.get("uuid", ""))):
+			known.append(c)
+		else:
+			unknown.append(c)
+	known.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return _hand_order.find(str(a.get("uuid", ""))) < _hand_order.find(str(b.get("uuid", "")))
+	)
+	return known + unknown
+
+
+## Moves a hand card to wherever it was dropped. `to_x` is the dropped card's
+## own x; its new index is simply how many OTHER hand cards now sit to its
+## left. Returns false if the move could not be applied, so the caller can put
+## the card back rather than leave it stranded under the cursor.
+##
+## Rebuilding from _last_state rather than nudging nodes around is what makes
+## the card slide into its new slot: the pool matches it by uuid and tweens it
+## there, and every other card shuffles along the fan for free.
+func reorder_hand(uuid: String, to_x: float) -> bool:
+	if uuid.is_empty() or _hand_slots.is_empty() or _last_state.is_empty():
+		return false
+	var order: Array = []
+	var index := 0
+	for slot: Dictionary in _hand_slots:
+		var other := str(slot["uuid"])
+		if other == uuid:
+			continue
+		if to_x > float(slot["x"]):
+			index += 1
+		order.append(other)
+	if not order.has(uuid):
+		order.insert(mini(index, order.size()), uuid)
+	_hand_order = order
+	render(_last_state)
+	return true

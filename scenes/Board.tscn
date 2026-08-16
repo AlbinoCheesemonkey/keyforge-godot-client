@@ -1,6 +1,7 @@
 [gd_scene format=3 uid="uid://c5cd8tn44rbbw"]
 
 [ext_resource type="Script" uid="uid://df5ktml03mt22" path="res://scripts/board.gd" id="1_hs2ul"]
+[ext_resource type="Script" uid="uid://8d3ovm7pb1fp" path="res://scripts/my_hand.gd" id="2_hs2ul"]
 
 [node name="Board" type="Node2D" unique_id=658741699]
 script = ExtResource("1_hs2ul")
@@ -30,49 +31,49 @@ position = Vector2(1455, 739)
 [node name="MyHand" type="Marker2D" parent="Zones" unique_id=1579253164]
 unique_name_in_owner = true
 position = Vector2(665, 779)
+script = ExtResource("2_hs2ul")
 
-[node name="ActionResolve" type="Marker2D" parent="Zones"]
+[node name="ActionResolve" type="Marker2D" parent="Zones" unique_id=562783703]
 unique_name_in_owner = true
 position = Vector2(665, 450)
 
-[node name="Layout" type="Node2D" parent="."]
+[node name="Layout" type="Node2D" parent="." unique_id=1975325156]
 
-[node name="PlayLeft" type="Marker2D" parent="Layout"]
+[node name="PlayLeft" type="Marker2D" parent="Layout" unique_id=620408386]
 unique_name_in_owner = true
 position = Vector2(40, 450)
 
-[node name="PlayRight" type="Marker2D" parent="Layout"]
+[node name="PlayRight" type="Marker2D" parent="Layout" unique_id=509387037]
 unique_name_in_owner = true
 position = Vector2(1290, 450)
 
-[node name="Divider" type="Marker2D" parent="Layout"]
+[node name="Divider" type="Marker2D" parent="Layout" unique_id=1277481922]
 unique_name_in_owner = true
 position = Vector2(0, 450)
 
-[node name="OppBand" type="Marker2D" parent="Layout"]
+[node name="OppBand" type="Marker2D" parent="Layout" unique_id=2065086779]
 unique_name_in_owner = true
-position = Vector2(0, 0)
 
-[node name="MyBand" type="Marker2D" parent="Layout"]
+[node name="MyBand" type="Marker2D" parent="Layout" unique_id=92723592]
 unique_name_in_owner = true
 position = Vector2(0, 796)
 
-[node name="ReferencePane" type="Marker2D" parent="Layout"]
+[node name="ReferencePane" type="Marker2D" parent="Layout" unique_id=850667899]
 unique_name_in_owner = true
 position = Vector2(1310, 120)
 
-[node name="PromptAnchor" type="Marker2D" parent="Layout"]
+[node name="PromptAnchor" type="Marker2D" parent="Layout" unique_id=1339272807]
 unique_name_in_owner = true
 position = Vector2(1310, 776)
 
-[node name="ZoomPanel" type="Marker2D" parent="Layout"]
+[node name="ZoomPanel" type="Marker2D" parent="Layout" unique_id=192347085]
 unique_name_in_owner = true
 position = Vector2(1288, 120)
 
-[node name="LogPanel" type="Marker2D" parent="Layout"]
+[node name="LogPanel" type="Marker2D" parent="Layout" unique_id=1218429264]
 unique_name_in_owner = true
 position = Vector2(48, 450)
 
-[node name="PilePopup" type="Marker2D" parent="Layout"]
+[node name="PilePopup" type="Marker2D" parent="Layout" unique_id=1705812]
 unique_name_in_owner = true
 position = Vector2(800, 450)

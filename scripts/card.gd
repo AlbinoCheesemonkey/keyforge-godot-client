@@ -110,6 +110,23 @@ const TOKEN_ORDER := [
 # Every node added by set_overlays(), so a second call can clear the first.
 var _overlays: Array[Node] = []
 
+## How far to turn overlay TEXT against the card, so numbers stay readable.
+##
+## An exhausted card lies sideways and its overlays, being children, turn with
+## it - faithful to keyteki, which rotates the whole canvas. But TCO's cards are
+## 65px wide and ours are 108+, so what is a detail there is a wall of sideways
+## numbers here, on exactly the creatures you most need to read (the ones that
+## just attacked and are carrying damage).
+##
+## The token ART still turns with the card. Only the numbers are kept upright -
+## a damage droplet on its side still reads as a damage droplet, and a "5" on
+## its side does not read as a 5.
+##
+## Taken from the card DATA, never from `rotation`: a pooled card that has just
+## exhausted is rewound to its OLD angle so the tween can carry it to the new
+## one, so at the moment overlays are drawn `rotation` is still last render's.
+var _text_counter_rot: float = 0.0
+
 # ---- status ring / filters (ported from keyteki's tailwind.css:511-656) ----
 # keyteki layers ONE ring colour plus an optional CSS filter onto every card.
 # The ring says "you may click this"; the filter says "you may not". Both are
@@ -327,6 +344,8 @@ func set_overlays(card_data: Dictionary) -> void:
 	if str(card_data.get("location", "")) != "play area":
 		return
 
+	_text_counter_rot = -PI / 2.0 if bool(card_data.get("exhausted", false)) else 0.0
+
 	var tokens: Dictionary = card_data.get("tokens", {}) if card_data.get("tokens") is Dictionary else {}
 
 	# --- the two badges, creatures only (archonMaker.js:884-946) -----------
@@ -413,6 +432,8 @@ func set_status(card_data: Dictionary, mine: bool = true) -> void:
 	material = null
 	if texture == null:
 		return
+
+	_text_counter_rot = -PI / 2.0 if bool(card_data.get("exhausted", false)) else 0.0
 
 	var selected: bool = bool(card_data.get("selected", false))
 	var selectable: bool = bool(card_data.get("selectable", false))
@@ -651,6 +672,12 @@ func _canvas_label(text: String, canvas_pos: Vector2, canvas_font_size: float) -
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	l.size = Vector2(size_px * 4.0, size_px * 1.6)
 	l.position = _canvas_to_local(canvas_pos) - l.size / 2.0
+	# Rotating a Control turns it about its top-left unless told otherwise, and
+	# these are positioned by their centre - without the pivot an upright number
+	# would swing off the token it belongs to.
+	if not is_zero_approx(_text_counter_rot):
+		l.pivot_offset = l.size / 2.0
+		l.rotation = _text_counter_rot
 	add_child(l)
 	return l
 

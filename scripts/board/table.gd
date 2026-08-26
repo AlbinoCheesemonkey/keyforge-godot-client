@@ -340,14 +340,59 @@ func build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_butt
 	if not show_button:
 		return
 
+	# A REAL button now. It was a rectangle with a label on it, wired to
+	# nothing - it looked exactly like the working buttons beside it, did not
+	# respond to a hover, and did nothing when clicked. A control that lies
+	# about being a control is worse than no control.
 	var bw := minf(118.0, w)
 	var bh := 26.0
 	var by := icon_y - bh / 2.0
-	Widgets.rect(_board, Vector2(x, by), Vector2(bw, bh), Color(0.20, 0.22, 0.27))
-	Widgets.rect(_board, Vector2(x, by), Vector2(bw, 1), Layout.C_BAND_EDGE)
-	var bt := Widgets.label(_board, "Decklist", 12, Layout.C_TEXT, Vector2(x, by + 6))
-	bt.size = Vector2(bw, 16)
-	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var cards := _decklist_cards(player)
+	var btn := Widgets.prompt_button(_board, "Decklist", Vector2(x, by), Vector2(bw, bh))
+	if cards.is_empty():
+		btn.disabled = true
+		return
+	btn.pressed.connect(func() -> void: _board.overlays().show_pile(deck_name, cards))
+
+
+## Opens a player's decklist as if the button had been pressed. Exists so the
+## screenshot harness can capture the popup, which it otherwise never could -
+## it renders one frame and quits, and has no way to click anything.
+func open_decklist(player: Dictionary) -> void:
+	var cards := _decklist_cards(player)
+	if cards.is_empty():
+		return
+	var deck_name := str((player.get("deckData", {}) as Dictionary).get("name", "Decklist"))
+	_board.overlays().show_pile(deck_name, cards)
+
+
+## A player's whole deck, as the pile popup wants it.
+##
+## deckData.cards arrives GROUPED - [{count: 3, card: {...}}, ...] - because
+## that is how a deck is written down. A decklist has to show the copies:
+## knowing you have three Ancient Bears rather than one is most of what you
+## consult a decklist for. So each entry is expanded to its count, which is
+## also why the popup had to learn to fit 36 tiles.
+##
+## No uuids: these are deck ENTRIES, not card instances on a board, so nothing
+## here is clickable - which the popup already handles, since it only wires a
+## click when a card carries a uuid.
+func _decklist_cards(player: Dictionary) -> Array:
+	var deck_data: Dictionary = player.get("deckData", {}) if player.get("deckData") is Dictionary else {}
+	var entries: Array = deck_data.get("cards", []) if deck_data.get("cards") is Array else []
+	var out: Array = []
+	for entry: Variant in entries:
+		if not (entry is Dictionary):
+			continue
+		var card: Variant = (entry as Dictionary).get("card")
+		if not (card is Dictionary):
+			continue
+		var id: Variant = (card as Dictionary).get("id")
+		if id == null:
+			continue
+		for _i in maxi(1, int((entry as Dictionary).get("count", 1))):
+			out.append({"id": id})
+	return out
 
 
 ## The top of the right column: the pieces of state that belong to a player

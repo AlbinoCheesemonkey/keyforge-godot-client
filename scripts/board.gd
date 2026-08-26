@@ -366,6 +366,10 @@ func render(state: Dictionary) -> void:
 	# first frame; after that the L key owns it.
 	if show_log:
 		_overlays.rebuild_log()
+	# Same idea as BOARD_SHOW_LOG: the harness renders one frame and quits, so
+	# anything reached by clicking can only be captured if something opens it.
+	if not OS.get_environment("BOARD_OPEN_DECKLIST").is_empty():
+		_table.open_decklist(_me)
 
 	# Close the pooling window before the sweep, so anything the overlays above
 	# built is already excluded, and free the cards that really left.

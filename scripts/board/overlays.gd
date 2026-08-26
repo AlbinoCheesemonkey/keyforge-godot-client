@@ -158,10 +158,21 @@ func show_pile(title: String, cards: Array) -> void:
 	_pile_layer.z_index = Layout.OVERLAY_Z
 	_board.add_child(_pile_layer)
 
-	# Six across at most, but never wider than the pile actually is - a
-	# one-card discard should not open a six-column panel.
-	var cols: int = clampi(cards.size(), 1, 6)
-	var cw: float = 92.0
+	# The grid widens and its tiles shrink as the pile grows, so that what has
+	# to be shown actually fits in one panel. At a fixed 6-across-by-92px a
+	# 36-card decklist ran to six rows, overflowed the height clamp below, and
+	# was silently cut off at row four - you cannot read a decklist that is
+	# missing a third of the deck. Never wider than the pile itself, though: a
+	# one-card discard should not open a ten-column panel.
+	var cols := 6
+	var cw := 92.0
+	if cards.size() > 30:
+		cols = 10
+		cw = 62.0
+	elif cards.size() > 18:
+		cols = 8
+		cw = 74.0
+	cols = clampi(cards.size(), 1, cols)
 	var ch: float = cw * Layout.CARD_RATIO
 	var gap: float = 10.0
 	var rows: int = ceili(float(cards.size()) / float(cols))

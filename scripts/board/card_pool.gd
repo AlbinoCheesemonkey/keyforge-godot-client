@@ -191,12 +191,50 @@ func _move_card_to(card: Node2D, uuid: String, pos: Vector2, rot: float) -> void
 ##
 ## z_index -1 puts the shadow behind its own parent, which is the one thing
 ## child-of-card would otherwise get wrong - children normally draw on top.
+## Two shadow layers rather than one, because a single hard silhouette is what
+## made cards look pasted onto the table rather than resting on it.
+##
+## A real shadow has two parts: a tight, dark CONTACT shadow right under the
+## object, which is what tells you it is touching the surface at all, and a
+## wider, fainter AMBIENT one further out. One offset copy at 30% black gives
+## neither - it reads as a duplicate of the card in grey.
+##
+## Godot cannot blur cheaply here (a blur shader would sample outside the
+## sprite's own UV range and clip against its edge), so the softness is faked
+## the old way: the ambient layer is offset further, scaled slightly larger and
+## made much fainter, which is enough to read as a penumbra at card size.
+const SHADOW_LAYERS := [
+	# offset in board pixels, extra scale, alpha
+	{"offset": Vector2(2, 3), "grow": 1.000, "alpha": 0.38},
+	{"offset": Vector2(5, 9), "grow": 1.045, "alpha": 0.20},
+]
+
+
 func _attach_shadow(card: Node2D) -> void:
-	var shadow := Sprite2D.new()
+	# One parent holding both layers, so the rest of the code still has a
+	# single node called "Shadow" to find, and adding a third layer later
+	# changes nothing outside this file.
+	var shadow := Node2D.new()
 	shadow.name = "Shadow"
-	shadow.self_modulate = Color(0, 0, 0, 0.30)
-	shadow.z_index = -1
+	# show_behind_parent, NOT z_index = -1. This is the difference between a
+	# shadow and no shadow, and it was silently costing us the latter.
+	#
+	# z_index is not "behind my parent", it is "behind everything on this
+	# canvas". A shadow at z = -1 sorts below the whole board - including the
+	# table surface, which is drawn first at z = 0 and therefore paints straight
+	# over it. Every card has been casting a shadow underneath the playmat.
+	#
+	# show_behind_parent keeps the node in its parent's z-order slot and only
+	# flips it behind the parent's own drawing, which is exactly what is wanted.
+	# card.gd's selection rings already do it this way.
+	shadow.show_behind_parent = true
 	card.add_child(shadow)
+	for layer: Dictionary in SHADOW_LAYERS:
+		var sprite := Sprite2D.new()
+		# self_modulate tints only this node; modulate would also tint children.
+		sprite.self_modulate = Color(0, 0, 0, layer["alpha"])
+		sprite.show_behind_parent = true
+		shadow.add_child(sprite)
 	_sync_shadow(card)
 
 
@@ -204,16 +242,24 @@ func _attach_shadow(card: Node2D) -> void:
 ## creation and again on every reuse, because a reused card may have changed
 ## texture (revealed), scale (row got crowded) or rotation (just exhausted).
 func _sync_shadow(card: Node2D) -> void:
-	var shadow := card.get_node_or_null("Shadow") as Sprite2D
+	var shadow := card.get_node_or_null("Shadow") as Node2D
 	if shadow == null:
 		return
-	shadow.texture = card.texture
-	# The light source is fixed above the table, so the shadow offset must NOT
-	# turn with the card - an exhausted card's shadow still falls down-right.
-	# Undoing the card's own rotation and scale here keeps the offset a
-	# constant (3, 5) in board space whatever the card is doing.
+	# Undo the card's own rotation and scale, so the offsets below stay
+	# constant in BOARD space whatever the card is doing. The light is fixed
+	# above the table: an exhausted card lying sideways still casts its shadow
+	# down and to the right, it does not rotate its shadow with itself.
 	var s: float = card.scale.x if card.scale.x != 0.0 else 1.0
-	shadow.position = Vector2(3, 5).rotated(-card.rotation) / s
+	for i in mini(shadow.get_child_count(), SHADOW_LAYERS.size()):
+		var sprite := shadow.get_child(i) as Sprite2D
+		if sprite == null:
+			continue
+		var layer: Dictionary = SHADOW_LAYERS[i]
+		# Reusing the card's own texture means the shadow matches its
+		# silhouette exactly, rounded corners and all.
+		sprite.texture = card.texture
+		sprite.position = (layer["offset"] as Vector2).rotated(-card.rotation) / s
+		sprite.scale = Vector2.ONE * float(layer["grow"])
 
 
 # ---- helpers ---------------------------------------------------------------

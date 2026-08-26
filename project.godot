@@ -20,6 +20,7 @@ buses/default_bus_layout="uid://8wo3jgujn0yw"
 
 [autoload]
 
+Paths="*res://scripts/paths.gd"
 BridgeClient="*res://scripts/BridgeClient.gd"
 
 [display]

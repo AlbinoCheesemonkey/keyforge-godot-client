@@ -9,20 +9,25 @@
 # card.gd, which extends Sprite2D because a card *is* a picture.
 extends Node2D
 
-## Static board mockup (prototype - branch: board-prototype).
+## Draws a whole KeyForge table from one gamestate.
 ##
-## Renders one captured gamestate fixture exactly as the wire format hands it
-## over, including the personalization asymmetry: the perspective player's
-## piles arrive fully detailed, while the opponent's deck pile is absent
-## entirely (only numDeckCards) and their hand is a list of faceless
-## {facedown: true} entries. Whoever has a "deck" pile is "me".
+## Renders the state exactly as the wire format hands it over, including the
+## personalization asymmetry: the perspective player's piles arrive fully
+## detailed, while the opponent's deck pile is absent entirely (only
+## numDeckCards) and their hand is a list of faceless {facedown: true}
+## entries. Whoever has a "deck" pile is "me" - see _identify_players.
 ##
-## Visual language follows the physical game - a marbled playmat, dark printed
-## bands holding the pile slots, real forged/unforged key tokens - laid out
-## roughly the way The Crucible Online arranges things, so it stays familiar
+## Two ways to run it. LiveGame.tscn feeds it real states off the bridge; on
+## its own (F6, or BOARD_FIXTURE=...) it renders a saved fixture with no
+## server at all, which is how nearly all of it was built and checked.
+##
+## Visual language follows the physical game - a lit table surface, dark
+## printed bands holding the pile slots, real forged/unforged key tokens -
+## laid out the way The Crucible Online arranges things, so it stays familiar
 ## to anyone who plays there.
 ##
-## Everything on screen is generated from the JSON; nothing is hand-placed.
+## WHERE THINGS ARE lives in Board.tscn, as Marker2D nodes, not in this file -
+## see the block below. Everything else on screen is generated from the JSON.
 
 # `preload` loads at parse time (when the script is first compiled), so the
 # scene is ready before _ready() runs and costs nothing at instantiation.
@@ -35,11 +40,12 @@ const CardScene := preload("res://scenes/Card.tscn")
 @export var fixture_path: String = "res://godot-client-notes/fixtures/standard.json"
 
 ## client/assets/img/ inside a local keyteki checkout - house sigils, amber,
-## chains, key tokens.
-@export var ui_icon_dir: String = "/home/mikey/dev/keyforge/keyteki/client/assets/img/"
+## chains, key tokens. EMPTY means "wherever the Paths autoload worked it out"
+## (scripts/paths.gd), which is the normal case.
+@export var ui_icon_dir: String = ""
 
-## Playmat texture derived from official playmat art.
-@export var mat_texture_path: String = "/home/mikey/dev/keyforge/local-assets/playmat_marble.png"
+## The table surface. Empty = ask Paths for keyteki's own board art.
+@export var mat_texture_path: String = ""
 
 ## The game log starts hidden and is toggled at runtime with L (see
 ## _unhandled_input / toggle_log). This client's whole reason for existing is
@@ -754,8 +760,14 @@ func _identify_players(state: Dictionary) -> void:
 
 # ---- mat -------------------------------------------------------------------
 
+## The table surface texture. This node's override if it has one, else the
+## marbled playmat from local-assets.
+func _mat_path() -> String:
+	return Paths.resolve(mat_texture_path, Paths.local_assets.path_join("playmat_marble.png"))
+
+
 func _build_mat() -> void:
-	var mat_tex := _load_external(mat_texture_path)
+	var mat_tex := _load_external(_mat_path())
 	if mat_tex != null:
 		# TextureRect is a Control (UI) node rather than a Sprite2D, chosen
 		# purely for STRETCH_TILE: it repeats a small texture to fill a large
@@ -2073,10 +2085,11 @@ func _icon(icon_name: String) -> Texture2D:
 	# for both players, so each PNG is decoded once per run.
 	if _icons.has(icon_name):
 		return _icons[icon_name]
-	var tex := _load_external(ui_icon_dir.path_join(icon_name + ".png"))
+	var dir := Paths.resolve(ui_icon_dir, Paths.ui_icon_dir)
+	var tex := _load_external(dir.path_join(icon_name + ".png"))
 	if tex == null:
 		# Warn rather than error: a missing icon costs one glyph, not the board.
-		push_warning("Board: missing icon '%s' in %s" % [icon_name, ui_icon_dir])
+		push_warning("Board: missing icon '%s' in %s" % [icon_name, dir])
 	else:
 		# Only successful loads are cached, so a file appearing later is picked
 		# up on the next run instead of being remembered as missing.

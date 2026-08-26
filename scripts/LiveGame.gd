@@ -1,42 +1,40 @@
 extends Node
-## Live-game viewer for Phase 5's milestone: a human plays a real game, and
-## this scene's Board child displays it as it happens.
+## The project's main scene. Press Play and it sets up and runs a real match.
 ##
-## Reuses the same connect -> login -> lobby -> handoff flow Main.gd proved
-## out in Phase 4, but does not quit after the first gamestate - it stays
-## connected and calls Board.render() on every "gamestate" event the bridge
-## forwards, which is now always a complete state (see bridge.js: it applies
-## keyteki's jsondiffpatch diffs itself before forwarding).
+## It drives the whole connect -> login -> lobby -> handoff flow itself, then
+## stays connected and calls Board.render() on every "gamestate" the bridge
+## forwards - always a complete state, since bridge.js applies keyteki's
+## jsondiffpatch diffs before forwarding. Clicks come back the other way, from
+## the board's signals to game-node commands (see _send_button and friends).
 ##
-## Two modes, see the `spectate` export for the full reasoning:
-##   spectate = true  (default) - log in as `admin`, watch a game two humans
-##       are playing. Godot is never asked to act, so a whole game can be
-##       played out. HOW TO RUN: start this scene, then in TWO browser tabs
-##       log in as test0 and test1, create a game in one, join from the
-##       other, start it, and play both sides. Godot picks it up by itself
-##       as soon as the game reports started.
-##   spectate = false - occupy test0's seat and auto-confirm the three setup
-##       prompts. Proves the click protocol works, but CANNOT play a whole
-##       game: Godot deadlocks the match when its own turn arrives.
+## It also starts what it needs: it restarts keyteki's lobby+node to clear
+## stale games, starts bridge.js if nothing is listening, and puts
+## partner-bot.js on the opposing seat - then kills only what it started when
+## the window closes. Three Inspector switches control that: autostart_services,
+## reset_server_on_start, compose_file.
+##
+## Two modes, chosen by the `spectate` export (the scene sets it false):
+##   spectate = false - occupy test0's seat and play. This is the normal path.
+##   spectate = true  - log in as `admin` and watch a game two humans are
+##       playing in browser tabs, without occupying a seat. Still the only way
+##       to watch a real match between two people.
 
 const LOBBY_HTTP_URL := "http://localhost:4000"
 const BRIDGE_WS_URL := "ws://localhost:9700"
 const BRIDGE_PORT := 9700
 const TEST_PASSWORD := "password"
 
-## SPECTATE (default) is the mode that actually lets a whole game be played.
-## Occupying a player seat does not: KeyForge alternates turns, Godot cannot
-## click anything yet (that is Phase 6), so a Godot-held seat deadlocks the
-## game the moment its turn arrives - which is exactly what happened the
-## first time this scene was run against a real match. A spectator is never
-## asked to act, so a human can play both seats in two browser tabs and
-## Godot just watches, which is what "verify the data populates correctly"
-## actually needs.
+## Whether to watch a game rather than play one. LiveGame.tscn sets this
+## FALSE - occupying test0's seat and playing is the normal path now.
 ##
-## Set false to go back to occupying test0's seat (auto-confirming only the
-## setup prompts) - kept because it is genuinely useful for testing the
-## click protocol that Phase 6 will build on.
-@export var spectate: bool = true
+## It was not always. Before the board could be clicked, a Godot-held seat
+## deadlocked the match the moment its own turn arrived, so spectating was the
+## only mode that could see a whole game. That is no longer the constraint,
+## but the mode is worth keeping: it is still the only way to watch a match
+## between two real people. It needs a third account, since onWatchGame
+## (server/lobby.js) refuses to let a user watch a game they are in, and it
+## only works on an already-started game.
+@export var spectate: bool = false
 
 ## Spectating needs an account that is NOT one of the two players, since the
 ## lobby refuses to let a user watch a game they are already in
@@ -533,8 +531,9 @@ func _exit_tree() -> void:
 
 
 ## Path to keyteki's compose file, so the reset below needs no working
-## directory. Point this elsewhere if your checkout moves.
-@export var compose_file: String = "/home/mikey/dev/keyforge/keyteki/docker-compose.yml"
+## directory. Empty = ask the Paths autoload (scripts/paths.gd), which derives
+## it from the keyteki checkout sitting alongside this project.
+@export var compose_file: String = ""
 
 ## Restart keyteki's lobby and node before each run.
 ##
@@ -555,12 +554,13 @@ func _exit_tree() -> void:
 func _reset_server() -> void:
 	if not reset_server_on_start:
 		return
-	if not FileAccess.file_exists(compose_file):
-		push_warning("[LiveGame] no compose file at %s - skipping reset" % compose_file)
+	var compose := Paths.resolve(compose_file, Paths.compose_file)
+	if not FileAccess.file_exists(compose):
+		push_warning("[LiveGame] no compose file at %s - skipping reset" % compose)
 		return
 	print("[LiveGame] restarting keyteki lobby+node to clear stale games...")
 	var out: Array = []
-	OS.execute("docker", ["compose", "-f", compose_file, "restart", "lobby", "node"], out, true)
+	OS.execute("docker", ["compose", "-f", compose, "restart", "lobby", "node"], out, true)
 	# Poll with a real HTTP request, not a port check. The lobby ACCEPTS TCP
 	# connections well before express is ready to serve, so a port check
 	# returns true too early and the first API call comes back as status 0 -

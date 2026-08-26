@@ -29,11 +29,14 @@ extends Sprite2D
 # gets you editor autocomplete plus errors at parse time instead of at runtime.
 
 ## public/img/cards/ inside a local keyteki checkout (populated by keyteki's
-## `npm run fetchdata`).
-@export var card_art_dir: String = "/home/mikey/dev/keyforge/keyteki/public/img/cards/"
+## `npm run fetchdata`). EMPTY means "wherever the Paths autoload worked it
+## out" (scripts/paths.gd), which is the normal case - set this only to point
+## one particular scene somewhere unusual.
+@export var card_art_dir: String = ""
 
 ## Folder holding cardback_<variant>.png, generated from KeyForge sleeve art.
-@export var cardback_dir: String = "/home/mikey/dev/keyforge/local-assets/"
+## Empty = ask Paths, as above.
+@export var cardback_dir: String = ""
 
 ## Physical cards have rounded corners; the scanned faces are square-cut, so
 ## the corners get masked out on load to stop them reading as flat rectangles.
@@ -52,8 +55,8 @@ static var _tex_cache: Dictionary[String, Texture2D] = {}
 
 ## client/assets/img/ inside a local keyteki checkout - the token/counter art
 ## (damage.png, ward.png, armor.png, modifiedPower.png, ...). Same folder
-## board.gd reads house sigils and stat icons from.
-@export var ui_icon_dir: String = "/home/mikey/dev/keyforge/keyteki/client/assets/img/"
+## board.gd reads house sigils and stat icons from. Empty = ask Paths.
+@export var ui_icon_dir: String = ""
 
 # Token art is cached separately from card faces because it must NOT go
 # through _round_corners - a 200x200 counter disc has no corners to cut, and
@@ -245,18 +248,24 @@ func _on_area_input_event(_viewport: Node, event: InputEvent, _shape_idx: int) -
 		right_clicked.emit(card_uuid)
 
 
+## Where card faces are read from: this node's override if it has one, else
+## whatever the Paths autoload resolved at startup.
+func _art_dir() -> String:
+	return Paths.resolve(card_art_dir, Paths.card_art_dir)
+
+
 ## Loads this card's face by its keyteki card id (e.g. "ancient-bear").
 func set_card(card_id: String) -> void:
 	# `path_join` glues path segments with the right separator, and tolerates a
 	# trailing slash on the folder - safer than "dir + "/" + name".
 	# `-> void` on the function means it returns nothing.
-	var tex := _load_texture(card_art_dir.path_join(card_id + ".png"))
+	var tex := _load_texture(_art_dir().path_join(card_id + ".png"))
 	if tex == null:
 		# push_warning prints to Godot's Output panel in yellow and does NOT
 		# stop the game - right for "this one card is missing art". Use
 		# push_error for genuine faults. `%` formats like Python's old-style
 		# `"%s" % value`; multiple values go in an array.
-		push_warning("Card: no art for '%s' in %s" % [card_id, card_art_dir])
+		push_warning("Card: no art for '%s' in %s" % [card_id, _art_dir()])
 		# Degrade to a face-down card rather than an invisible one, so a typo'd
 		# id shows up as an obviously wrong card instead of a hole in the board.
 		set_facedown()
@@ -271,9 +280,10 @@ func set_card(card_id: String) -> void:
 # `variant: String = "blue"` is a default argument: set_facedown() and
 # set_facedown("red") are both valid calls.
 func set_facedown(variant: String = "blue") -> void:
-	var tex := _load_texture(cardback_dir.path_join("cardback_%s.png" % variant))
+	var backs := Paths.resolve(cardback_dir, Paths.cardback_dir)
+	var tex := _load_texture(backs.path_join("cardback_%s.png" % variant))
 	if tex == null:
-		push_warning("Card: no cardback '%s' in %s" % [variant, cardback_dir])
+		push_warning("Card: no cardback '%s' in %s" % [variant, backs])
 		return
 	texture = tex
 
@@ -662,7 +672,7 @@ func _canvas_scale() -> float:
 ## Token/badge art, cached. Deliberately NOT _load_texture: that rounds
 ## corners, which would clip a circular counter's edge.
 func _icon(icon_name: String) -> Texture2D:
-	var path := ui_icon_dir.path_join(icon_name + ".png")
+	var path := Paths.resolve(ui_icon_dir, Paths.ui_icon_dir).path_join(icon_name + ".png")
 	if _icon_cache.has(path):
 		return _icon_cache[path]
 	if not FileAccess.file_exists(path):

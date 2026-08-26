@@ -259,6 +259,22 @@ func _build_play_row(cards: Array, at: Vector2, centred: bool, mine: bool = true
 
 	var total: float = cards_width + (cards.size() - 1) * gap
 	var x: float = at.x - total / 2.0 if centred else at.x
+	# Keep the row inside the span its width was just budgeted against.
+	#
+	# The fit maths above divides up PlayLeft..PlayRight, but the row is
+	# POSITIONED from its own marker, and nothing made those two agree. Drag the
+	# marker outside the span and the cards are drawn off the viewport, silently
+	# - which is exactly what MyArtifact at x=1455 did: a nine-artifact board
+	# rendered as two slivers at the screen edge and seven cards nobody could
+	# see. Clamping here means a future editor drag can misplace a row but can
+	# never lose it.
+	#
+	# maxf guards the genuinely-too-wide case (the overlap fallback above), where
+	# span_right - total is left of span_left and would otherwise clamp
+	# backwards.
+	var span_left: float = _board.at("PlayLeft").x
+	var span_right: float = _board.at("PlayRight").x
+	x = clampf(x, span_left, maxf(span_left, span_right - total))
 	# Remember where MY battleline sits, so a dragged card can be shown the
 	# flank it would join. Recorded during layout for the same reason the hand
 	# hit areas are: pooled cards are tweened, so their node positions lag a

@@ -26,7 +26,7 @@ position = Vector2(665, 538)
 
 [node name="MyArtifact" type="Marker2D" parent="Zones" unique_id=528344779]
 unique_name_in_owner = true
-position = Vector2(1455, 739)
+position = Vector2(40, 710)
 
 [node name="MyHand" type="Marker2D" parent="Zones" unique_id=1579253164]
 unique_name_in_owner = true

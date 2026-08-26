@@ -58,10 +58,10 @@ static var _tex_cache: Dictionary[String, Texture2D] = {}
 ## board.gd reads house sigils and stat icons from. Empty = ask Paths.
 @export var ui_icon_dir: String = ""
 
-# Token art is cached separately from card faces because it must NOT go
-# through _round_corners - a 200x200 counter disc has no corners to cut, and
-# rounding one would eat its edge.
-static var _icon_cache: Dictionary[String, Texture2D] = {}
+# Token art is loaded through ui/art.gd rather than _load_texture below,
+# because that rounds corners off what it loads - and a 200x200 counter disc
+# has no corners to cut, so rounding one would eat its edge. Art caches for us.
+const Art := preload("res://scripts/ui/art.gd")
 
 # ---- on-card overlays (ported from keyteki's archonMaker.js) ---------------
 # keyteki composites every on-card counter, the modified-power badge and the
@@ -672,17 +672,7 @@ func _canvas_scale() -> float:
 ## Token/badge art, cached. Deliberately NOT _load_texture: that rounds
 ## corners, which would clip a circular counter's edge.
 func _icon(icon_name: String) -> Texture2D:
-	var path := Paths.resolve(ui_icon_dir, Paths.ui_icon_dir).path_join(icon_name + ".png")
-	if _icon_cache.has(path):
-		return _icon_cache[path]
-	if not FileAccess.file_exists(path):
-		return null
-	var image := Image.load_from_file(path)
-	if image == null:
-		return null
-	var tex := ImageTexture.create_from_image(image)
-	_icon_cache[path] = tex
-	return tex
+	return Art.icon(icon_name, ui_icon_dir)
 
 
 # `static func` can be called without an instance, and can only touch other

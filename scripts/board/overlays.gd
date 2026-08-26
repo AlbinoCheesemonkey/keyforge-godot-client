@@ -179,7 +179,8 @@ func show_pile(title: String, cards: Array) -> void:
 	_pile_layer.add_child(Widgets.panel_rect(pos, Vector2(size.x, 28.0), Color(1, 1, 1, 0.06)))
 	_pile_layer.add_child(Widgets.panel_rect(pos + Vector2(0, 28.0), Vector2(size.x, 1), Layout.C_BAND_EDGE))
 
-	var heading := Widgets.label(_board, "%s (%d)" % [title, cards.size()], 13, Layout.C_ACTIVE, pos + Vector2(12, 7))
+	var heading := Widgets.label(_board, "%s (%d)" % [title, cards.size()], 13, Layout.C_ACTIVE,
+			pos + Vector2(12, 7), true)
 	heading.size = Vector2(size.x - 24.0, 18)
 	_reparent(heading, _pile_layer)
 

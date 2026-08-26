@@ -116,7 +116,8 @@ func build(player: Dictionary) -> void:
 	Widgets.rect(_board, pos + Vector2(0, Layout.PROMPT_HEADER_H), Vector2(size.x, 1), Layout.C_BAND_EDGE)
 
 	if prompt_title != null:
-		var t := Widgets.label(_board, str(prompt_title).to_upper(), 14, Layout.C_ACTIVE, pos + Vector2(0, 7))
+		var t := Widgets.label(_board, str(prompt_title).to_upper(), 14, Layout.C_ACTIVE,
+				pos + Vector2(0, 7), true)
 		# Give the label the panel's full width so centring works against it.
 		t.size = Vector2(size.x, 20)
 		t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

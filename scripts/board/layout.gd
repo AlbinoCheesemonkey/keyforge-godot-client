@@ -217,12 +217,43 @@ const OVERLAY_Z := 100
 # Godot Colors are 0.0-1.0 floats, NOT 0-255 bytes. The optional 4th value is
 # alpha, so Color(0, 0, 0, 0.30) is 30%-opacity black - used for shadows and
 # for tinting a panel without hiding what is behind it.
-const C_BAND := Color(0.106, 0.110, 0.125, 0.96)
+# These were all picked against a pale marble surface. The table is dark now,
+# so the bands and panels go DARKER rather than lighter: on a dark ground a
+# lighter panel floats in front of the table, while a darker one reads as sunk
+# into it, which is what a printed mat actually looks like.
+const C_BAND := Color(0.045, 0.048, 0.060, 0.93)
 const C_BAND_EDGE := Color(0.82, 0.72, 0.42, 0.55)
 const C_TEXT := Color(0.94, 0.94, 0.92)
-const C_DIM := Color(0.66, 0.67, 0.70)
-const C_SLOT := Color(0, 0, 0, 0.30)
-const C_SLOT_EDGE := Color(1, 1, 1, 0.10)
+const C_DIM := Color(0.62, 0.64, 0.68)
+const C_SLOT := Color(0, 0, 0, 0.42)
+const C_SLOT_EDGE := Color(1, 1, 1, 0.08)
 const C_AMBER := Color(0.98, 0.78, 0.28)
 const C_ACTIVE := Color(0.99, 0.87, 0.48)
-const C_PANEL := Color(0.09, 0.10, 0.12, 0.94)
+const C_PANEL := Color(0.055, 0.060, 0.075, 0.95)
+
+# ---- the zone plates -------------------------------------------------------
+# The marks printed on a playmat that say "cards go here". Without them the
+# empty half of a table is just dark nothing, and a board with two creatures on
+# it reads as broken rather than as early. They are DARKER than the surface
+# with a faint light rim, so they sit in it like a recess rather than floating.
+const C_PLATE := Color(0, 0, 0, 0.26)
+const C_PLATE_RIM := Color(1, 1, 1, 0.045)
+const PLATE_RADIUS := 10
+## Breathing room around the cards a plate is sized to hold.
+const PLATE_PAD := 9.0
+
+# ---- the table surface -----------------------------------------------------
+## How hard the corners darken, and how far out the clear middle reaches.
+const VIGNETTE_STRENGTH := 0.72
+const VIGNETTE_RADIUS := 0.92
+
+## What the board art is multiplied by before anything is drawn on it.
+##
+## keyteki's backgrounds are HERO images - a hooded figure with a glowing
+## crystal ball, dead centre - designed to sit behind a UI made mostly of
+## opaque panels. Dropped in at full strength behind a board made mostly of
+## empty space, that face lands in the middle of the table and competes with
+## every card on it. Multiplied down to roughly a quarter it stops being a
+## picture and becomes what a playmat actually is: texture, depth, and a hint
+## of colour. Slightly cooler than neutral, so the warm card art separates.
+const C_MAT_TINT := Color(0.26, 0.27, 0.33)

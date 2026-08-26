@@ -32,35 +32,74 @@ func _init(board: Node2D) -> void:
 # ---- mat -------------------------------------------------------------------
 
 
-## The table surface texture. This node's override if it has one, else the
-## marbled playmat from local-assets.
+## The table surface texture: this node's override if it has one, else
+## keyteki's own generic board art.
+##
+## bgs/ also holds one background per house, which is what TCO keys off the
+## active house - worth doing later, but a per-house surface that changes every
+## turn is a bigger decision than a default, so this stays on the neutral one.
 func _mat_path() -> String:
-	return Paths.resolve(_board.mat_texture_path, Paths.local_assets.path_join("playmat_marble.png"))
+	return Paths.resolve(_board.mat_texture_path, Paths.board_bg_dir.path_join("keyforge.png"))
 
 
+## The surface, its lighting, and the zone plates printed on it.
+##
+## The old surface was a ~900px marble tile repeated with STRETCH_TILE, which
+## was the whole reason the board read as pale grey concrete: card art has
+## nowhere to pop against a light neutral ground, and at 1600x900 the repeat
+## was plainly visible as a seam down the middle. keyteki already ships the
+## board art its own client uses, at 1920x1080 and pre-dimmed - the same 16:9
+## as our viewport, so it scales to fit exactly with no tiling and no crop.
 func build_mat() -> void:
 	var mat_tex: Texture2D = Art.external(_mat_path())
 	if mat_tex != null:
-		# TextureRect is a Control (UI) node rather than a Sprite2D, chosen
-		# purely for STRETCH_TILE: it repeats a small texture to fill a large
-		# area, so a ~900px marble tile covers the whole 1600x900 table.
 		var mat := TextureRect.new()
 		mat.texture = mat_tex
-		mat.stretch_mode = TextureRect.STRETCH_TILE
+		# SCALE, not TILE: one image covering the table. The source is the same
+		# aspect as the viewport, so nothing distorts; KEEP_ASPECT_COVERED would
+		# be the safer choice if that ever stopped being true.
+		mat.stretch_mode = TextureRect.STRETCH_SCALE
 		mat.size = Layout.VIEW
+		# Knocked well down - see C_MAT_TINT for why this is not optional.
+		mat.modulate = Layout.C_MAT_TINT
 		_board.add_child(mat)
 	else:
-		# Fallback so a missing texture gives a plain neutral table instead of
-		# a black void that looks like a crash.
-		Widgets.rect(_board, Vector2.ZERO, Layout.VIEW, Color(0.80, 0.79, 0.76))
+		# Fallback so a missing texture gives a plain dark table rather than a
+		# black void that looks like a crash.
+		Widgets.rect(_board, Vector2.ZERO, Layout.VIEW, Color(0.10, 0.10, 0.12))
 
-	# Soft vignette so the mat reads as a lit surface rather than flat paper.
-	# These are just translucent black bars over the top and bottom strips.
-	Widgets.rect(_board, Vector2.ZERO, Vector2(Layout.VIEW.x, 90), Color(0, 0, 0, 0.10))
-	Widgets.rect(_board, Vector2(0, Layout.VIEW.y - 90), Vector2(Layout.VIEW.x, 90), Color(0, 0, 0, 0.10))
+	# A real radial falloff, so the surface reads as a lit thing. Drawn OVER the
+	# art and UNDER everything else, which is why it lives here rather than as
+	# an overlay.
+	Widgets.vignette(_board, Layout.VIEW, Layout.VIGNETTE_STRENGTH, Layout.VIGNETTE_RADIUS)
+
+	_build_zone_plates()
 
 	# Centre line, like the printed seam between the two halves of the mat.
-	Widgets.rect(_board, Vector2(0, _board.at("Divider").y - 1), Vector2(Layout.VIEW.x, 2), Color(0.25, 0.22, 0.18, 0.35))
+	Widgets.rect(_board, Vector2(0, _board.at("Divider").y - 1), Vector2(Layout.VIEW.x, 2),
+			Color(0.86, 0.76, 0.48, 0.18))
+
+
+## The four printed rectangles saying where cards go: each player's battleline
+## and their artifact row.
+##
+## They exist because of what an empty table looked like without them. The
+## board is 1600x900 and a real game often has three or four cards on it, so
+## most of the surface is bare - and bare dark surface reads as "nothing has
+## loaded" rather than as "this zone is empty". A plate turns the same emptiness
+## into a place that is waiting for a card.
+##
+## Sized from the same numbers the rows lay cards out with, so a plate cannot
+## drift out of agreement with what lands on it.
+func _build_zone_plates() -> void:
+	var left: float = _board.at("PlayLeft").x - Layout.PLATE_PAD
+	var right: float = _board.at("PlayRight").x + Layout.PLATE_PAD
+	var card_h: float = Layout.CARD_W_BOARD * Layout.CARD_RATIO
+	var h: float = card_h + 2.0 * Layout.PLATE_PAD
+	for row: String in ["OppArtifact", "OppCreature", "MyCreature", "MyArtifact"]:
+		var y: float = _board.at(row).y - h / 2.0
+		Widgets.plate(_board, Vector2(left, y), Vector2(right - left, h),
+				Layout.C_PLATE, Layout.C_PLATE_RIM, Layout.PLATE_RADIUS)
 
 
 # ---- stat band -------------------------------------------------------------
@@ -95,8 +134,12 @@ func build_band(player: Dictionary, top: float) -> float:
 	if is_active:
 		Widgets.rect(_board, Vector2(0, top), Vector2(5, Layout.BAND_H), Layout.C_ACTIVE)
 
-	Widgets.label(_board, str(player.get("name", "?")), 19, Layout.C_ACTIVE if is_active else Layout.C_TEXT,
-			Vector2(20, name_y))
+	# Bombardier, KeyForge's own face - the two player names and the two deck
+	# names are the only real headings on the table, and setting them apart
+	# from the body text is most of what stops the bands reading as a debug
+	# HUD.
+	Widgets.label(_board, str(player.get("name", "?")), 20, Layout.C_ACTIVE if is_active else Layout.C_TEXT,
+			Vector2(20, name_y), true)
 
 	# House sigils - the active house full size and bright, the other two
 	# dimmed, mirroring picking one house per turn.
@@ -290,7 +333,7 @@ func build_deck_info(player: Dictionary, name_y: float, icon_y: float, show_butt
 	if w < 60.0:
 		return
 
-	var name_label := Widgets.label(_board, deck_name, 15, Layout.C_TEXT, Vector2(x, name_y))
+	var name_label := Widgets.label(_board, deck_name, 16, Layout.C_TEXT, Vector2(x, name_y), true)
 	name_label.size = Vector2(w, 22)
 	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 

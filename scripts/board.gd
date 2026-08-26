@@ -40,6 +40,9 @@ const Layout := preload("res://scripts/board/layout.gd")
 const Widgets := preload("res://scripts/ui/widgets.gd")
 ## Loading and caching the art that lives outside res://.
 const Art := preload("res://scripts/ui/art.gd")
+
+## Typography - loads keyteki's fonts and makes the body face the default.
+const UITheme := preload("res://scripts/ui/theme.gd")
 ## Everything that floats over the table: zoom, log, piles, menus, the big
 ## resolving-action card. Built in _ready, since it needs the board itself.
 const Overlays := preload("res://scripts/board/overlays.gd")
@@ -241,6 +244,10 @@ func _unhandled_input(event: InputEvent) -> void:
 # at the scene in the editor - which is why the editor viewport shows an empty
 # Node2D and everything only appears when you actually run the scene (F6).
 func _ready() -> void:
+	# Before anything is drawn: this sets ThemeDB.fallback_font, so every label
+	# built from here on picks up the real face rather than Godot's built-in.
+	UITheme.install()
+
 	# Order matters only in that every module needs the board itself; none of
 	# them reach for each other, they all go back through here.
 	_pool = CardPool.new(self)
